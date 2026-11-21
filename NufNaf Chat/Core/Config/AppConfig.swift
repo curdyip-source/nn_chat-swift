@@ -8,17 +8,9 @@
 import Foundation
 
 enum AppConfig {
+    /// Текущий адрес API: основной или резервный, если основной недоступен (APIEndpoints).
     static var apiBaseURL: URL {
-        if let rawValue = Bundle.main.object(forInfoDictionaryKey: "API_BASE_URL") as? String,
-           let url = URL(string: rawValue.trimmingCharacters(in: .whitespacesAndNewlines)),
-           url.scheme != nil {
-            return url
-        }
-
-        guard let fallbackURL = URL(string: "https://chat.nufnafchat.su/api/v1") else {
-            preconditionFailure("Invalid fallback API URL")
-        }
-        return fallbackURL
+        APIEndpoints.shared.current
     }
 
     static var mediaBaseURL: URL {

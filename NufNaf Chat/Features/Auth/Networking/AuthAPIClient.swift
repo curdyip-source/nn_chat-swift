@@ -96,19 +96,12 @@ struct AuthAPIClient {
         let response: URLResponse
 
         do {
-            (data, response) = try await session.data(for: request)
+            // Через APIEndpoints: резервный адрес, если основной недоступен. Повтор POST
+            // (вход, обновление токена) — только если запрос точно не дошёл до сервера:
+            // refresh-токен одноразовый, и повтор уже принятого запроса выкинул бы на вход.
+            (data, response) = try await APIEndpoints.shared.perform(request, session: session, safeToRetry: method == "GET")
         } catch {
-            // Retry once on a transient transport failure (stale pooled connection / brief
-            // timeout) — common right after the app wakes from background — before giving up.
-            if Self.isRetriableTransportError(error) {
-                do {
-                    (data, response) = try await session.data(for: request)
-                } catch {
-                    throw AuthServiceError.transport("Не удалось связаться с сервером")
-                }
-            } else {
-                throw AuthServiceError.transport("Не удалось связаться с сервером")
-            }
+            throw AuthServiceError.transport("Не удалось связаться с сервером")
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -133,16 +126,6 @@ struct AuthAPIClient {
 
     /// Transport failures that typically clear on an immediate retry (dropped pooled connection,
     /// transient timeout) rather than a real outage like being offline.
-    private static func isRetriableTransportError(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return true
-        default:
-            return false
-        }
-    }
-
     private func decodeBackendMessage(from data: Data) -> String? {
         guard !data.isEmpty else {
             return nil

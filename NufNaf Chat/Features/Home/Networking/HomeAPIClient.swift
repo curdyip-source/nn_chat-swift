@@ -370,7 +370,8 @@ struct HomeAPIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            // Ссылка на вложение могла быть собрана под другой адрес — APIEndpoints переведёт её на рабочий.
+            (data, response) = try await APIEndpoints.shared.perform(request, session: session, safeToRetry: true)
         } catch {
             throw AuthServiceError.transport("Не удалось загрузить вложение")
         }
@@ -665,7 +666,7 @@ struct HomeAPIClient {
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             // A stable per-create key lets the server discard a duplicate POST whose first response
-            // was lost (network/VPN drop) and that the client re-sent — see execute()/isSafeToRetry.
+            // was lost (network/VPN drop) and that the client re-sent — see execute()/APIEndpoints.isSafeToRetry.
             if let idempotencyKey {
                 request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
             }
@@ -727,34 +728,16 @@ struct HomeAPIClient {
         return try await execute(request: retriedRequest)
     }
 
+    /// Запрос — через APIEndpoints: текущий адрес, повтор после обрыва и переключение на
+    /// резервный адрес, если основной недоступен. Повтор только там, где он не задвоит
+    /// запись: GET/PUT/DELETE или POST с Idempotency-Key (иначе потерянный ответ на
+    /// обработанный POST привёл бы к дублю заказа/сообщения).
     private func execute(request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await APIEndpoints.shared.perform(request, session: session, safeToRetry: APIEndpoints.isSafeToRetry(request))
         } catch {
-            // A stale keep-alive socket (device slept, network switched) makes the FIRST request
-            // fail with a transient transport error even though the server is reachable. Retry
-            // once — a fresh connection almost always succeeds — before surfacing the error.
-            //
-            // IMPORTANT: only retry requests that are safe to re-send. A transient error does NOT
-            // mean the request never reached the server: a POST whose body was processed server-side
-            // but whose response was lost would be re-sent and silently DUPLICATE the write
-            // (duplicate orders / chat messages / attachments). Idempotent methods (GET/HEAD/PUT/
-            // DELETE) are always safe; non-idempotent POSTs are safe ONLY when they carry an
-            // Idempotency-Key the server uses to discard the duplicate. Everything else surfaces as
-            // .failed and is retried explicitly by the user.
-            if Self.isRetriableTransportError(error), Self.isSafeToRetry(request) {
-                do {
-                    (data, response) = try await session.data(for: request)
-                } catch {
-                    throw AuthServiceError.transport("Не удалось связаться с сервером")
-                }
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw AuthServiceError.invalidResponse
-                }
-                return (data, httpResponse)
-            }
             throw AuthServiceError.transport("Не удалось связаться с сервером")
         }
 
@@ -763,31 +746,6 @@ struct HomeAPIClient {
         }
 
         return (data, httpResponse)
-    }
-
-    /// Whether a request can be safely re-sent after a transient transport failure. Idempotent
-    /// methods (GET/HEAD/PUT/DELETE) always qualify. A non-idempotent POST qualifies only when it
-    /// carries an Idempotency-Key — the server then discards the duplicate instead of creating a
-    /// second entity if the first request had already succeeded with a lost response.
-    private static func isSafeToRetry(_ request: URLRequest) -> Bool {
-        switch (request.httpMethod ?? "GET").uppercased() {
-        case "GET", "HEAD", "PUT", "DELETE", "OPTIONS":
-            return true
-        default:
-            return request.value(forHTTPHeaderField: "Idempotency-Key") != nil
-        }
-    }
-
-    /// Transport failures that typically clear on an immediate retry (dropped pooled connection,
-    /// transient timeout) rather than a real outage like being offline.
-    private static func isRetriableTransportError(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
-            return true
-        default:
-            return false
-        }
     }
 
     private func refreshAccessTokenIfNeeded(expiredAccessToken: String) async throws -> String? {

@@ -13,9 +13,11 @@
 import Foundation
 
 struct MessageStreamClient {
-    private let baseURL: URL
+    /// nil — текущий адрес на момент подключения (APIEndpoints): после переключения на
+    /// резервный адрес переподключение потока идёт уже туда.
+    private let baseURL: URL?
 
-    init(baseURL: URL = AppConfig.apiBaseURL) {
+    init(baseURL: URL? = nil) {
         self.baseURL = baseURL
     }
 
@@ -25,7 +27,7 @@ struct MessageStreamClient {
     /// connection closes; throws on a network or non-2xx error so the caller can reconnect.
     func events(accessToken: String) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
-            var request = URLRequest(url: baseURL.appendingPathComponent("messages/stream"))
+            var request = URLRequest(url: (baseURL ?? AppConfig.apiBaseURL).appendingPathComponent("messages/stream"))
             request.timeoutInterval = 86_400
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
