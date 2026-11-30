@@ -408,6 +408,10 @@ struct HomeAPIClient {
         return response.item
     }
 
+    func deleteOrder(accessToken: String, orderID: Int) async throws {
+        let _: EmptyAPIResponse = try await send(path: "orders/\(orderID)", method: "DELETE", body: Optional<String>.none, accessToken: accessToken)
+    }
+
     func updateOrderPayment(accessToken: String, orderID: Int, paid: Bool) async throws -> HomeOrder {
         let response: HomeItemEnvelope<HomeOrder> = try await send(
             path: "orders/\(orderID)/payment",
@@ -549,6 +553,10 @@ struct HomeAPIClient {
         return response.item
     }
 
+    func deleteInventory(accessToken: String, inventoryID: Int) async throws {
+        let _: EmptyAPIResponse = try await send(path: "inventories/\(inventoryID)", method: "DELETE", body: Optional<String>.none, accessToken: accessToken)
+    }
+
     /// История инвентаризации — тот же формат записей, что у истории заказа.
     func fetchInventoryHistory(accessToken: String, inventoryID: Int) async throws -> [HomeOrderHistoryEntry] {
         let response: HomeOrderHistoryResponse = try await send(path: "inventories/\(inventoryID)/history", method: "GET", body: Optional<String>.none, accessToken: accessToken)
@@ -572,6 +580,10 @@ struct HomeAPIClient {
     func updateProductRegistration(accessToken: String, productRegistrationID: Int, request: HomeProductRegistrationUpdateRequest) async throws -> HomeProductRegistration {
         let response: HomeItemEnvelope<HomeProductRegistration> = try await send(path: "product-registrations/\(productRegistrationID)", method: "PUT", body: request, accessToken: accessToken)
         return response.item
+    }
+
+    func deleteProductRegistration(accessToken: String, productRegistrationID: Int) async throws {
+        let _: EmptyAPIResponse = try await send(path: "product-registrations/\(productRegistrationID)", method: "DELETE", body: Optional<String>.none, accessToken: accessToken)
     }
 
     /// История приёмки — тот же формат записей, что у истории заказа.

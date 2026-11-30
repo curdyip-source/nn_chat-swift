@@ -23,6 +23,8 @@ struct InventoryDetailView: View {
     @State private var errorMessage: String?
     @State private var isEditSheetPresented = false
     @State private var history = DocumentHistoryState()
+    @State private var isDeleteConfirmPresented = false
+    @State private var isDeleting = false
 
     var body: some View {
         BusinessDocumentDetailContainer(
@@ -33,6 +35,7 @@ struct InventoryDetailView: View {
             onClose: onClose,
             headerActionSystemImage: inventory == nil ? nil : "pencil",
             onHeaderAction: inventory == nil ? nil : { isEditSheetPresented = true },
+            onHeaderActionLongPress: inventory == nil ? nil : { isDeleteConfirmPresented = true },
             headerSecondaryActionSystemImage: inventory == nil ? nil : "clock.arrow.circlepath",
             onHeaderSecondaryAction: inventory == nil ? nil : { openHistory() },
             ignoresKeyboardScroll: isEditSheetPresented || history.isPresented,
@@ -98,8 +101,37 @@ struct InventoryDetailView: View {
             }
         }
         .animation(.easeInOut(duration: 0.22), value: history.isPresented)
+        .overlay {
+            if isDeleteConfirmPresented {
+                DocumentDeleteConfirmOverlay(
+                    title: "Удалить инвентаризацию",
+                    message: "Точно удалить инвентаризацию №\(inventoryID) вместе со всеми позициями и карточкой в чате? Действие необратимо.",
+                    isDeleting: isDeleting,
+                    onConfirm: deleteInventory,
+                    onCancel: { isDeleteConfirmPresented = false }
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: isDeleteConfirmPresented)
         .task(id: inventoryID) {
             await loadInventory()
+        }
+    }
+
+    private func deleteInventory() {
+        guard !isDeleting else { return }
+        isDeleting = true
+        Task {
+            defer { isDeleting = false }
+            do {
+                try await store.deleteInventory(accessToken: session.currentAccessToken, inventoryID: inventoryID)
+                isDeleteConfirmPresented = false
+                onClose()
+            } catch {
+                isDeleteConfirmPresented = false
+                errorMessage = resolveActionError(error)
+            }
         }
     }
 
@@ -200,6 +232,8 @@ struct ProductRegistrationDetailView: View {
     @State private var errorMessage: String?
     @State private var isEditSheetPresented = false
     @State private var history = DocumentHistoryState()
+    @State private var isDeleteConfirmPresented = false
+    @State private var isDeleting = false
 
     var body: some View {
         BusinessDocumentDetailContainer(
@@ -210,6 +244,7 @@ struct ProductRegistrationDetailView: View {
             onClose: onClose,
             headerActionSystemImage: registration == nil ? nil : "pencil",
             onHeaderAction: registration == nil ? nil : { isEditSheetPresented = true },
+            onHeaderActionLongPress: registration == nil ? nil : { isDeleteConfirmPresented = true },
             headerSecondaryActionSystemImage: registration == nil ? nil : "clock.arrow.circlepath",
             onHeaderSecondaryAction: registration == nil ? nil : { openHistory() },
             ignoresKeyboardScroll: isEditSheetPresented || history.isPresented,
@@ -286,8 +321,37 @@ struct ProductRegistrationDetailView: View {
             }
         }
         .animation(.easeInOut(duration: 0.22), value: history.isPresented)
+        .overlay {
+            if isDeleteConfirmPresented {
+                DocumentDeleteConfirmOverlay(
+                    title: "Удалить приемку",
+                    message: "Точно удалить приемку №\(productRegistrationID) вместе со всеми позициями и карточкой в чате? Действие необратимо.",
+                    isDeleting: isDeleting,
+                    onConfirm: deleteRegistration,
+                    onCancel: { isDeleteConfirmPresented = false }
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: isDeleteConfirmPresented)
         .task(id: productRegistrationID) {
             await loadRegistration()
+        }
+    }
+
+    private func deleteRegistration() {
+        guard !isDeleting else { return }
+        isDeleting = true
+        Task {
+            defer { isDeleting = false }
+            do {
+                try await store.deleteProductRegistration(accessToken: session.currentAccessToken, productRegistrationID: productRegistrationID)
+                isDeleteConfirmPresented = false
+                onClose()
+            } catch {
+                isDeleteConfirmPresented = false
+                errorMessage = resolveActionError(error)
+            }
         }
     }
 
@@ -383,6 +447,29 @@ struct DocumentHistoryState {
     }
 }
 
+/// Подтверждение удаления документа — та же карточка, что у системного сообщения.
+struct DocumentDeleteConfirmOverlay: View {
+    let title: String
+    let message: String
+    let isDeleting: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        AppConfirmCard(
+            title: title,
+            message: message,
+            buttons: [
+                AppConfirmButton(label: isDeleting ? "Удаление…" : "Удалить", style: .destructive, action: onConfirm),
+                AppConfirmButton(label: "Отмена", style: .cancel) {
+                    guard !isDeleting else { return }
+                    onCancel()
+                },
+            ]
+        )
+    }
+}
+
 /// Форма правки документа поверх экрана — выезжает снизу, как при создании.
 struct DocumentEditOverlay<Content: View>: View {
     let onDismiss: () -> Void
@@ -416,6 +503,8 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
     @State private var isInteractiveDismissInProgress = false
     @State private var measuredWidth: CGFloat = 0
     @State private var isClosing = false
+    /// Удержание карандаша уже открыло удаление — ближайший тап не должен открыть правку.
+    @State private var suppressHeaderTap = false
 
     let title: String
     let isLoading: Bool
@@ -425,6 +514,8 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
     let onInteractiveDismissStart: () -> Void
     let headerActionSystemImage: String?
     let onHeaderAction: (() -> Void)?
+    /// Удержание карандаша дольше 3 секунд — отдельное действие (удаление документа).
+    let onHeaderActionLongPress: (() -> Void)?
     /// Второе действие в шапке — слева от основного (в заказе это история).
     let headerSecondaryActionSystemImage: String?
     let onHeaderSecondaryAction: (() -> Void)?
@@ -454,6 +545,7 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
         onInteractiveDismissStart: @escaping () -> Void = {},
         headerActionSystemImage: String? = nil,
         onHeaderAction: (() -> Void)? = nil,
+        onHeaderActionLongPress: (() -> Void)? = nil,
         headerSecondaryActionSystemImage: String? = nil,
         onHeaderSecondaryAction: (() -> Void)? = nil,
         prefersDarkHeader: Bool = false,
@@ -474,6 +566,7 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
         self.onInteractiveDismissStart = onInteractiveDismissStart
         self.headerActionSystemImage = headerActionSystemImage
         self.onHeaderAction = onHeaderAction
+        self.onHeaderActionLongPress = onHeaderActionLongPress
         self.headerSecondaryActionSystemImage = headerSecondaryActionSystemImage
         self.onHeaderSecondaryAction = onHeaderSecondaryAction
         self.prefersDarkHeader = prefersDarkHeader
@@ -534,14 +627,7 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
                             }
 
                             if let headerActionSystemImage, let onHeaderAction {
-                                Button(action: onHeaderAction) {
-                                    Image(systemName: headerActionSystemImage)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(prefersDarkHeader ? Color.white : Color.primary)
-                                        .frame(width: 38, height: 38)
-                                        .background((prefersDarkHeader ? Color.white.opacity(0.14) : Color.black.opacity(0.05)), in: Circle())
-                                }
-                            .buttonStyle(.plain)
+                                headerActionButton(systemImage: headerActionSystemImage, action: onHeaderAction)
                             }
                         }
 
@@ -635,6 +721,41 @@ struct BusinessDocumentDetailContainer<HeaderContent: View, Content: View>: View
         }
         // Светлый экран документа/заказа (фон + читаемый тёмный текст) в тёмном приложении.
         .environment(\.colorScheme, .light)
+    }
+
+    /// Короткий тап — правка. Удержание 3 секунд — удаление. Пока палец лежит,
+    /// кнопка не открывает форму; если отпустить раньше трёх секунд — открывается правка.
+    /// Флаг гасится только после отпускания, чтобы отпускание не открыло редактирование.
+    private func headerActionButton(systemImage: String, action: @escaping () -> Void) -> some View {
+        Button {
+            guard !suppressHeaderTap else {
+                suppressHeaderTap = false
+                return
+            }
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(prefersDarkHeader ? Color.white : Color.primary)
+                .frame(width: 38, height: 38)
+                .background((prefersDarkHeader ? Color.white.opacity(0.14) : Color.black.opacity(0.05)), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 3)
+                .onEnded { _ in
+                    guard let onHeaderActionLongPress else { return }
+                    suppressHeaderTap = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onHeaderActionLongPress()
+                }
+                .sequenced(before: DragGesture(minimumDistance: 0)
+                    .onEnded { _ in
+                        DispatchQueue.main.async {
+                            suppressHeaderTap = false
+                        }
+                    })
+        )
     }
 
     private func backSwipeGesture(containerWidth: CGFloat) -> some Gesture {

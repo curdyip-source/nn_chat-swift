@@ -34,7 +34,7 @@ struct CdekWaybillSheet: View {
     @State private var pvzResults: [CdekPvz] = []
     @State private var deliveryAddress: String
 
-    @State private var weight = "500"
+    @State private var weight = "200"
     @State private var length = "20"
     @State private var width = "15"
     @State private var height = "10"
@@ -361,9 +361,9 @@ struct CdekWaybillSheet: View {
 
     private func loadTariffs() async {
         guard let cityCode else { tariffs = []; tariffCode = nil; loadedTariffKey = nil; return }
-        let key = "\(fromCityCode ?? 0)-\(cityCode)-\(Int(weight) ?? 500)"
+        let key = "\(fromCityCode ?? 0)-\(cityCode)-\(Int(weight) ?? 200)"
         guard loadedTariffKey != key else { return }   // уже загружено для этого origin+города+веса
-        let res = await store.fetchCdekTariffs(accessToken: accessToken, toCode: cityCode, weight: Int(weight) ?? 500, fromCode: fromCityCode)
+        let res = await store.fetchCdekTariffs(accessToken: accessToken, toCode: cityCode, weight: Int(weight) ?? 200, fromCode: fromCityCode)
         tariffs = res
         loadedTariffKey = key
     }
@@ -392,7 +392,7 @@ struct CdekWaybillSheet: View {
             pvzCode: mode == "pvz" ? pvzCode : nil,
             pvzAddress: mode == "pvz" ? (pvzQuery.isEmpty ? nil : pvzQuery) : nil,
             deliveryAddress: mode == "door" ? deliveryAddress.trimmingCharacters(in: .whitespaces) : nil,
-            package: CdekPackageRequest(weight: Int(weight) ?? 500, length: Int(length) ?? 20, width: Int(width) ?? 15, height: Int(height) ?? 10),
+            package: CdekPackageRequest(weight: Int(weight) ?? 200, length: Int(length) ?? 20, width: Int(width) ?? 15, height: Int(height) ?? 10),
             comment: comment.trimmingCharacters(in: .whitespaces).isEmpty ? nil : comment.trimmingCharacters(in: .whitespaces),
             declaredValue: Double(declaredValue) ?? 0,
             insurance: insurance,

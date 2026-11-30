@@ -849,6 +849,14 @@ final class HomeStore: ObservableObject {
         return order
     }
 
+    func deleteOrder(accessToken: String?, orderID: Int) async throws {
+        guard let accessToken else {
+            throw AuthServiceError.transport("Сессия не найдена")
+        }
+        try await client.deleteOrder(accessToken: accessToken, orderID: orderID)
+        await reloadMessages(accessToken: accessToken)
+    }
+
     func addOrderComment(accessToken: String?, orderID: Int, text: String, mentionedUserIDs: [Int] = []) async throws -> HomeOrderComment {
         guard let accessToken else {
             throw AuthServiceError.transport("Сессия не найдена")
@@ -1236,6 +1244,14 @@ final class HomeStore: ObservableObject {
         return inventory
     }
 
+    func deleteInventory(accessToken: String?, inventoryID: Int) async throws {
+        guard let accessToken else {
+            throw AuthServiceError.transport("Сессия не найдена")
+        }
+        try await client.deleteInventory(accessToken: accessToken, inventoryID: inventoryID)
+        await reloadMessages(accessToken: accessToken)
+    }
+
     func fetchInventoryHistory(accessToken: String?, inventoryID: Int) async throws -> [HomeOrderHistoryEntry] {
         guard let accessToken else {
             throw AuthServiceError.transport("Сессия не найдена")
@@ -1275,6 +1291,14 @@ final class HomeStore: ObservableObject {
         let registration = try await client.updateProductRegistration(accessToken: accessToken, productRegistrationID: productRegistrationID, request: request)
         await reloadMessages(accessToken: accessToken)
         return registration
+    }
+
+    func deleteProductRegistration(accessToken: String?, productRegistrationID: Int) async throws {
+        guard let accessToken else {
+            throw AuthServiceError.transport("Сессия не найдена")
+        }
+        try await client.deleteProductRegistration(accessToken: accessToken, productRegistrationID: productRegistrationID)
+        await reloadMessages(accessToken: accessToken)
     }
 
     func fetchProductRegistrationHistory(accessToken: String?, productRegistrationID: Int) async throws -> [HomeOrderHistoryEntry] {

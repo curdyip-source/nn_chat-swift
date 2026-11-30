@@ -1045,7 +1045,7 @@ struct CdekPrefill: Codable, Hashable {
 }
 
 struct CdekPackageRequest: Encodable {
-    var weight: Int = 500
+    var weight: Int = 200
     var length: Int = 20
     var width: Int = 15
     var height: Int = 10

@@ -23,6 +23,8 @@ struct OrderDetailView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var isEditSheetPresented = false
+    @State private var isDeleteConfirmPresented = false
+    @State private var isDeleting = false
     @State private var isHistorySheetPresented = false
     @State private var historyEntries: [HomeOrderHistoryEntry] = []
     @State private var isLoadingHistory = false
@@ -201,6 +203,19 @@ struct OrderDetailView: View {
         .animation(.easeInOut(duration: 0.18), value: assemblySplitStatusID)
         .animation(.easeInOut(duration: 0.18), value: pendingCancelStatusID)
         .animation(.easeInOut(duration: 0.18), value: pendingBulkItemStatusID)
+        .overlay {
+            if isDeleteConfirmPresented {
+                DocumentDeleteConfirmOverlay(
+                    title: "Удалить заказ",
+                    message: "Точно удалить заказ №\(orderID) целиком, вместе с позициями, комментариями и карточкой в чате? Действие необратимо.",
+                    isDeleting: isDeleting,
+                    onConfirm: deleteOrder,
+                    onCancel: { isDeleteConfirmPresented = false }
+                )
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: isDeleteConfirmPresented)
         .onChange(of: isEditSheetPresented) { _, isPresented in
             if isPresented {
                 closeCommentAttachmentMenu()
@@ -305,6 +320,7 @@ struct OrderDetailView: View {
             },
             headerActionSystemImage: order == nil ? nil : "pencil",
             onHeaderAction: order == nil ? nil : { isEditSheetPresented = true },
+            onHeaderActionLongPress: order == nil ? nil : { isDeleteConfirmPresented = true },
             headerSecondaryActionSystemImage: order == nil ? nil : "clock.arrow.circlepath",
             onHeaderSecondaryAction: order == nil ? nil : { openHistory() },
             prefersDarkHeader: true,
@@ -558,6 +574,22 @@ struct OrderDetailView: View {
             markCommentsRead(loadedOrder.comments)
         } catch {
             errorMessage = resolveActionError(error)
+        }
+    }
+
+    private func deleteOrder() {
+        guard !isDeleting else { return }
+        isDeleting = true
+        Task {
+            defer { isDeleting = false }
+            do {
+                try await store.deleteOrder(accessToken: session.currentAccessToken, orderID: orderID)
+                isDeleteConfirmPresented = false
+                onClose()
+            } catch {
+                isDeleteConfirmPresented = false
+                errorMessage = resolveActionError(error)
+            }
         }
     }
 
