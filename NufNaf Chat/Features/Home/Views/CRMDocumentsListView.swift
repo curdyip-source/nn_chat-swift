@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct CRMDocumentsListView: View {
     @EnvironmentObject private var session: AppSession
@@ -35,6 +36,9 @@ struct CRMDocumentsListView: View {
     /// Отметить заказ оплаченным / снять отметку (подтверждение уже показано).
     let onToggleOrderPayment: (HomeOrder, Bool) -> Void
     let onUpdateOrderItemNote: (HomeOrder, Int, String?) -> Void
+    /// Удержание карточки в «Товарах»: разложить позицию по штукам и записать
+    /// обратно в заказ уже сгруппированные строки.
+    var onSplitOrderItem: (HomeOrder, Int, [CRMOrderItemSplitPiece]) -> Void = { _, _, _ in }
     let onSearchSupplierContacts: (String) async -> [HomeContact]
     let onSelectInventoryStatus: (HomeInventory, Int) -> Void
     let onSelectProductRegistrationStatus: (HomeProductRegistration, Int) -> Void
@@ -45,6 +49,7 @@ struct CRMDocumentsListView: View {
     @State private var orderCompletionConfirmation: CRMOrderCompletionConfirmation?
     @State private var paymentConfirmation: CRMOrderPaymentConfirmation?
     @State private var bulkItemStatusConfirmation: CRMBulkItemStatusConfirmation?
+    @State private var productSplit: CRMOrderProductEntry?
     @State private var supplierQuery = ""
     @State private var supplierResults: [HomeContact] = []
     @State private var isSearchingSuppliers = false
@@ -54,93 +59,16 @@ struct CRMDocumentsListView: View {
         ZStack {
             // «Финансы» — свой экран (итоги, фильтр периода, ввод закупки) вместо
             // общего поиска и списка заказов; меню разделов снизу — то же.
-            if selectedSection == .finance {
-                CRMFinanceView()
-            } else {
-            VStack(spacing: 6) {
-                crmSearchField
-                    .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
-                    .padding(.top, 8)
-
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if isLoadingHistory {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small).tint(.white)
-                                Text("Загружаем историю — старые заказы появятся ниже")
-                                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                                    .foregroundStyle(AppTheme.mutedText)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        if let errorMessage, !errorMessage.isEmpty {
-                            Text(errorMessage)
-                                .font(.system(size: 13, weight: .medium, design: .rounded))
-                                .foregroundStyle(.red.opacity(0.92))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        }
-
-                        if isLoading && messages.isEmpty {
-                            Text("Загружаем CRM...")
-                                .font(.system(size: 13, weight: .medium, design: .rounded))
-                                .foregroundStyle(AppTheme.mutedText)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if currentSectionIsEmpty {
-                            Text(emptyStateTitle)
-                                .font(.system(size: 14, weight: .medium, design: .rounded))
-                                .foregroundStyle(AppTheme.mutedText)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 8)
-                        } else {
-                            if selectedSection == .products {
-                                ForEach(productEntries) { entry in
-                                    CRMOrderProductRow(
-                                        entry: entry,
-                                        itemStatuses: orderItemStatuses,
-                                        currencyTitleProvider: currencyTitle(for:),
-                                        isSaving: updatingDocumentKey == documentKey(kind: "order", id: entry.order.id),
-                                        onOpen: {
-                                            onOpenDocument("order", entry.order.id)
-                                        },
-                                        onSelectStatus: { statusID in
-                                            handleOrderItemStatusSelection(order: entry.order, itemID: entry.item.id, statusID: statusID, promptForSupplier: true)
-                                        },
-                                        onUpdateNote: { note in
-                                            onUpdateOrderItemNote(entry.order, entry.item.id, note)
-                                        }
-                                    )
-                                    .environment(\.colorScheme, .light)
-                                }
-                            } else {
-                                ForEach(displayedOrders) { order in
-                                    orderCardView(for: order)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
-                    .padding(.top, 8)
-                    // Резерв снизу под закреплённое меню разделов (оно — оверлей, не в потоке).
-                    .padding(.bottom, 96)
+            Group {
+                if selectedSection == .finance {
+                    CRMFinanceView()
+                } else {
+                    crmDocumentList
                 }
-                // Небольшой запас снизу, чтобы поле «Заметка» поднималось чуть выше
-                // клавиатуры, а не упиралось в неё.
-                .contentMargins(.bottom, 16, for: .scrollContent)
-                // Свайп вниз по списку убирает клавиатуру поиска.
-                .scrollDismissesKeyboard(.immediately)
-                // Тап по списку/карточкам (вне поля поиска) тоже скрывает клавиатуру;
-                // simultaneousGesture не мешает нажатиям на сами карточки.
-                .simultaneousGesture(TapGesture().onEnded { isSearchFieldFocused = false })
             }
-            // Уходим из CRM в чат — гарантированно убираем клавиатуру поиска.
-            .onChange(of: session.chatFilterState.displayMode) { _, newMode in
-                if newMode != .crm { isSearchFieldFocused = false }
-            }
-            }
+            .blur(radius: productSplit == nil ? 0 : 18)
+            .scaleEffect(productSplit == nil ? 1 : 0.985)
+            .allowsHitTesting(productSplit == nil)
 
             if let movementSelection {
                 Color.black.opacity(0.28)
@@ -249,6 +177,8 @@ struct CRMDocumentsListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .offset(y: geo.safeAreaInsets.bottom)
             }
+            .blur(radius: productSplit == nil ? 0 : 18)
+            .allowsHitTesting(productSplit == nil)
 
             // Подтверждение оплаты — последним в ZStack, чтобы затемнение легло и на
             // меню разделов, а не только на список.
@@ -312,10 +242,16 @@ struct CRMDocumentsListView: View {
                 )
                 .transition(.opacity)
             }
+
+            productSplitOverlay
         }
         .animation(.easeInOut(duration: 0.18), value: paymentConfirmation?.id)
         .animation(.easeInOut(duration: 0.18), value: orderCompletionConfirmation?.id)
         .animation(.easeInOut(duration: 0.18), value: bulkItemStatusConfirmation?.id)
+        .animation(.spring(response: 0.26, dampingFraction: 0.88), value: productSplit?.id)
+        .onChange(of: selectedSection) { _, section in
+            if section != .products { productSplit = nil }
+        }
         .alert(item: $shipmentCompletionConfirmation) { confirmation in
             Alert(
                 title: Text("Подтвердите выполнение"),
@@ -552,6 +488,120 @@ struct CRMDocumentsListView: View {
         "\(kind):\(id)"
     }
 
+    private var crmDocumentList: some View {
+        VStack(spacing: 6) {
+            crmSearchField
+                .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+                .padding(.top, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if isLoadingHistory {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(.white)
+                            Text("Загружаем историю — старые заказы появятся ниже")
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(AppTheme.mutedText)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .foregroundStyle(.red.opacity(0.92))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+
+                    if isLoading && messages.isEmpty {
+                        Text("Загружаем CRM...")
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .foregroundStyle(AppTheme.mutedText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if currentSectionIsEmpty {
+                        Text(emptyStateTitle)
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(AppTheme.mutedText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 8)
+                    } else {
+                        crmDocumentRows
+                    }
+                }
+                .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+                .padding(.top, 8)
+                // Резерв снизу под закреплённое меню разделов (оно — оверлей, не в потоке).
+                .padding(.bottom, 96)
+            }
+            // Небольшой запас снизу, чтобы поле «Заметка» поднималось чуть выше
+            // клавиатуры, а не упиралось в неё.
+            .contentMargins(.bottom, 16, for: .scrollContent)
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { isSearchFieldFocused = false })
+        }
+        .onChange(of: session.chatFilterState.displayMode) { _, newMode in
+            if newMode != .crm { isSearchFieldFocused = false }
+        }
+    }
+
+    @ViewBuilder
+    private var crmDocumentRows: some View {
+        if selectedSection == .products {
+            ForEach(productEntries) { entry in
+                CRMOrderProductRow(
+                    entry: entry,
+                    itemStatuses: orderItemStatuses,
+                    currencyTitleProvider: currencyTitle(for:),
+                    isSaving: updatingDocumentKey == documentKey(kind: "order", id: entry.order.id),
+                    onOpen: {
+                        onOpenDocument("order", entry.order.id)
+                    },
+                    onSelectStatus: { statusID in
+                        handleOrderItemStatusSelection(order: entry.order, itemID: entry.item.id, statusID: statusID, promptForSupplier: true)
+                    },
+                    onUpdateNote: { note in
+                        onUpdateOrderItemNote(entry.order, entry.item.id, note)
+                    },
+                    onLongPress: {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        isSearchFieldFocused = false
+                        productSplit = entry
+                    }
+                )
+                .environment(\.colorScheme, .light)
+            }
+        } else {
+            ForEach(displayedOrders) { order in
+                orderCardView(for: order)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var productSplitOverlay: some View {
+        if let productSplit {
+            CRMProductSplitOverlay(
+                entry: productSplit,
+                statuses: orderItemStatuses,
+                establishments: referenceData.establishments,
+                currencyTitle: currencyTitle(for:),
+                onSearchSuppliers: onSearchSupplierContacts,
+                onCancel: { self.productSplit = nil },
+                onApply: { pieces in
+                    let order = productSplit.order
+                    let itemID = productSplit.item.id
+                    self.productSplit = nil
+                    onSplitOrderItem(order, itemID, pieces)
+                }
+            )
+            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            .zIndex(30)
+        }
+    }
+
     /// Вынесено из ForEach отдельной функцией — инлайн-вызов с таким числом
     /// closure-параметров укладывал тайпчекер по таймауту.
     @ViewBuilder
@@ -768,9 +818,11 @@ private struct CRMOrderProductRow: View {
     let onOpen: () -> Void
     let onSelectStatus: (Int) -> Void
     let onUpdateNote: (String?) -> Void
+    let onLongPress: () -> Void
 
     @State private var noteText: String
     @State private var syncedNoteText: String
+    @State private var suppressOpen = false
     @FocusState private var isNoteFocused: Bool
 
     init(
@@ -780,7 +832,8 @@ private struct CRMOrderProductRow: View {
         isSaving: Bool,
         onOpen: @escaping () -> Void,
         onSelectStatus: @escaping (Int) -> Void,
-        onUpdateNote: @escaping (String?) -> Void
+        onUpdateNote: @escaping (String?) -> Void,
+        onLongPress: @escaping () -> Void
     ) {
         self.entry = entry
         self.itemStatuses = itemStatuses
@@ -789,6 +842,7 @@ private struct CRMOrderProductRow: View {
         self.onOpen = onOpen
         self.onSelectStatus = onSelectStatus
         self.onUpdateNote = onUpdateNote
+        self.onLongPress = onLongPress
 
         let initialNote = entry.item.orderItemNote ?? ""
         _noteText = State(initialValue: initialNote)
@@ -839,7 +893,27 @@ private struct CRMOrderProductRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
+            .onTapGesture {
+                guard !suppressOpen else {
+                    suppressOpen = false
+                    return
+                }
+                onOpen()
+            }
+            // Секунда — чтобы обычный тап по-прежнему открывал заказ.
+            // Отпускание после удержания не должно открывать карточку.
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 1)
+                    .onEnded { _ in
+                        guard !isSaving, entry.item.orderItemQuantity > 0 else { return }
+                        suppressOpen = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onLongPress()
+                    }
+                    .sequenced(before: DragGesture(minimumDistance: 0).onEnded { _ in
+                        DispatchQueue.main.async { suppressOpen = false }
+                    })
+            )
 
             TextField("Заметка", text: $noteText, axis: .horizontal)
                 .font(.system(size: 13, weight: .medium, design: .rounded))
@@ -2063,6 +2137,379 @@ private struct CRMSectionBar: View {
             }
         }
     }
+}
+
+/// Кусок позиции после разложения по штукам. Одинаковые статус, поставщик и маршрут
+/// уже склеены в одно количество.
+struct CRMOrderItemSplitPiece: Equatable {
+    let statusID: Int?
+    let supplier: String?
+    let sourceEstablishmentID: Int?
+    let destinationEstablishmentID: Int?
+    var quantity: Int
+}
+
+private struct CRMProductSplitUnit: Identifiable {
+    let id: Int
+    var statusID: Int?
+    var supplier: String?
+    var sourceEstablishmentID: Int?
+    var destinationEstablishmentID: Int?
+}
+
+/// Удержание товара в «Товарах»: фон как у сообщения в чате, снизу — по строке на каждую штуку.
+private struct CRMProductSplitOverlay: View {
+    let entry: CRMOrderProductEntry
+    let statuses: [HomeStatus]
+    let establishments: [HomeEstablishment]
+    let currencyTitle: (Int?) -> String
+    let onSearchSuppliers: (String) async -> [HomeContact]
+    let onCancel: () -> Void
+    let onApply: ([CRMOrderItemSplitPiece]) -> Void
+
+    @State private var units: [CRMProductSplitUnit]
+    @State private var supplierUnitID: Int?
+    @State private var supplierStatusID: Int?
+    @State private var movementUnitID: Int?
+    @State private var movementStatusID: Int?
+    @State private var supplierQuery = ""
+    @State private var supplierResults: [HomeContact] = []
+    @State private var isSearchingSuppliers = false
+
+    init(
+        entry: CRMOrderProductEntry,
+        statuses: [HomeStatus],
+        establishments: [HomeEstablishment],
+        currencyTitle: @escaping (Int?) -> String,
+        onSearchSuppliers: @escaping (String) async -> [HomeContact],
+        onCancel: @escaping () -> Void,
+        onApply: @escaping ([CRMOrderItemSplitPiece]) -> Void
+    ) {
+        self.entry = entry
+        self.statuses = statuses
+        self.establishments = establishments
+        self.currencyTitle = currencyTitle
+        self.onSearchSuppliers = onSearchSuppliers
+        self.onCancel = onCancel
+        self.onApply = onApply
+        let item = entry.item
+        _units = State(initialValue: (0..<max(item.orderItemQuantity, 0)).map { index in
+            CRMProductSplitUnit(
+                id: index,
+                statusID: item.orderItemStatusID,
+                supplier: item.orderItemSupplier,
+                sourceEstablishmentID: item.orderItemSourceEstablishmentID,
+                destinationEstablishmentID: item.orderItemDestinationEstablishmentID
+            )
+        })
+    }
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.24))
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onCancel)
+
+            VStack(alignment: .leading, spacing: 10) {
+                previewCard
+                    .environment(\.colorScheme, .light)
+
+                unitsPanel
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+
+            if let supplierUnitID, let supplierStatusID {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .onTapGesture { dismissSupplier() }
+                CRMSupplierSelectionSheet(
+                    query: $supplierQuery,
+                    results: supplierResults,
+                    isSearching: isSearchingSuppliers,
+                    onQueryChange: searchSuppliers,
+                    onClose: dismissSupplier,
+                    onClear: {
+                        supplierQuery = ""
+                        searchSuppliers("")
+                    },
+                    onSelectContact: { contact in
+                        applySupplier(contact.contactName, unitID: supplierUnitID, statusID: supplierStatusID)
+                    },
+                    onCreateContact: {
+                        applySupplier(supplierQuery, unitID: supplierUnitID, statusID: supplierStatusID)
+                    },
+                    onConfirm: {
+                        applySupplier(supplierQuery, unitID: supplierUnitID, statusID: supplierStatusID)
+                    },
+                    onSkip: {
+                        applySupplier(nil, unitID: supplierUnitID, statusID: supplierStatusID)
+                    }
+                )
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+
+            if let movementUnitID, let movementStatusID, let unit = units.first(where: { $0.id == movementUnitID }) {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .onTapGesture { dismissMovement() }
+                CRMMovementRouteSheet(
+                    establishments: establishments,
+                    initialSourceEstablishmentID: unit.sourceEstablishmentID,
+                    initialDestinationEstablishmentID: unit.destinationEstablishmentID,
+                    onClose: dismissMovement,
+                    onConfirm: { sourceID, destinationID in
+                        updateUnit(movementUnitID) {
+                            $0.statusID = movementStatusID
+                            $0.supplier = nil
+                            $0.sourceEstablishmentID = sourceID
+                            $0.destinationEstablishmentID = destinationID
+                        }
+                        dismissMovement()
+                    }
+                )
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+        }
+    }
+
+    private var previewCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(entry.item.orderItemName)
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Заказ №\(entry.order.id) * \(Text("\(entry.item.orderItemQuantity) шт.").fontWeight(.bold).foregroundColor(.primary)) * \(AppAmount.grouped(entry.item.orderItemPrice))\(currencyTitle(entry.item.orderItemCurrencyID))")
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color(uiColor: .separator).opacity(0.28), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 8)
+    }
+
+    private var unitsPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Каждая штука отдельно. Одинаковые статус и поставщик сольются в одну позицию.")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(units) { unit in
+                        unitRow(unit)
+                        if unit.id != units.last?.id {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(height: 1)
+                                .padding(.horizontal, 12)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+                .padding(.horizontal, 12)
+
+            Button {
+                onApply(groupedPieces())
+            } label: {
+                Text("Готово")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color(red: 0.10, green: 0.10, blue: 0.12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                )
+        )
+    }
+
+    private func unitRow(_ unit: CRMProductSplitUnit) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(unit.id + 1)")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(width: 18, alignment: .leading)
+                .padding(.top, 4)
+
+            Text(entry.item.orderItemName)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                CRMStatusMenu(
+                    title: statusTitle(unit.statusID),
+                    color: BusinessDocumentColors.statusColor(statuses.first { $0.id == unit.statusID }?.statusColor),
+                    statuses: statuses,
+                    selectedStatusID: unit.statusID,
+                    size: .compact,
+                    isDisabled: false,
+                    onSelect: { selectStatus(unitID: unit.id, statusID: $0) }
+                )
+                if let line = secondaryLine(unit) {
+                    Text(line)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 140, alignment: .trailing)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func selectStatus(unitID: Int, statusID: Int) {
+        guard let status = statuses.first(where: { $0.id == statusID }) else { return }
+        if status.statusStatus == "Перемещение" {
+            movementUnitID = unitID
+            movementStatusID = statusID
+            return
+        }
+        if status.statusStatus == "Заказ поставщику" {
+            let current = units.first { $0.id == unitID }
+            supplierUnitID = unitID
+            supplierStatusID = statusID
+            supplierQuery = current?.supplier ?? ""
+            supplierResults = []
+            isSearchingSuppliers = true
+            searchSuppliers(supplierQuery)
+            return
+        }
+        updateUnit(unitID) {
+            $0.statusID = statusID
+            if !keepsSupplier(status.statusStatus) {
+                $0.supplier = nil
+            }
+            $0.sourceEstablishmentID = nil
+            $0.destinationEstablishmentID = nil
+        }
+    }
+
+    private func applySupplier(_ raw: String?, unitID: Int, statusID: Int) {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateUnit(unitID) {
+            $0.statusID = statusID
+            $0.supplier = (trimmed?.isEmpty == false) ? trimmed : nil
+            $0.sourceEstablishmentID = nil
+            $0.destinationEstablishmentID = nil
+        }
+        dismissSupplier()
+    }
+
+    private func updateUnit(_ id: Int, _ change: (inout CRMProductSplitUnit) -> Void) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        change(&units[index])
+    }
+
+    private func dismissSupplier() {
+        supplierUnitID = nil
+        supplierStatusID = nil
+        supplierResults = []
+        isSearchingSuppliers = false
+    }
+
+    private func dismissMovement() {
+        movementUnitID = nil
+        movementStatusID = nil
+    }
+
+    private func searchSuppliers(_ query: String) {
+        isSearchingSuppliers = true
+        let expected = query
+        Task {
+            let results = await onSearchSuppliers(expected)
+            guard supplierUnitID != nil, supplierQuery == expected else { return }
+            supplierResults = results
+            isSearchingSuppliers = false
+        }
+    }
+
+    private func groupedPieces() -> [CRMOrderItemSplitPiece] {
+        var pieces: [CRMOrderItemSplitPiece] = []
+        for unit in units {
+            let name = statusTitle(unit.statusID)
+            let supplier = keepsSupplier(name) ? normalized(unit.supplier) : nil
+            let source = name == "Перемещение" ? unit.sourceEstablishmentID : nil
+            let destination = name == "Перемещение" ? unit.destinationEstablishmentID : nil
+            if let index = pieces.firstIndex(where: {
+                $0.statusID == unit.statusID
+                    && normalized($0.supplier) == normalized(supplier)
+                    && $0.sourceEstablishmentID == source
+                    && $0.destinationEstablishmentID == destination
+            }) {
+                pieces[index].quantity += 1
+            } else {
+                pieces.append(CRMOrderItemSplitPiece(
+                    statusID: unit.statusID,
+                    supplier: supplier,
+                    sourceEstablishmentID: source,
+                    destinationEstablishmentID: destination,
+                    quantity: 1
+                ))
+            }
+        }
+        return pieces
+    }
+
+    private func statusTitle(_ statusID: Int?) -> String {
+        if let status = statuses.first(where: { $0.id == statusID })?.statusStatus, !status.isEmpty {
+            return status
+        }
+        return entry.item.orderItemStatus ?? "Статус"
+    }
+
+    private func keepsSupplier(_ statusName: String) -> Bool {
+        statusName == "Заказ поставщику" || statusName == "Заказано"
+    }
+
+    private func normalized(_ value: String?) -> String {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private func secondaryLine(_ unit: CRMProductSplitUnit) -> String? {
+        let name = statusTitle(unit.statusID)
+        if keepsSupplier(name), let supplier = normalized(unit.supplier).nilIfEmpty {
+            return supplier
+        }
+        guard name == "Перемещение" else { return nil }
+        let source = establishments.first { $0.id == unit.sourceEstablishmentID }?.establishmentName
+        let destination = establishments.first { $0.id == unit.destinationEstablishmentID }?.establishmentName
+        guard let source, let destination, !source.isEmpty, !destination.isEmpty else { return nil }
+        return "\(source) -> \(destination)"
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 private func summarizedTotal(entries: [(price: String, quantity: Int, currency: String)]) -> String {

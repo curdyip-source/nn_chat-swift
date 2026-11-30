@@ -847,6 +847,9 @@ struct HomeView: View {
                     onUpdateOrderItemNote: { order, itemID, note in
                         updateCRMOrderItem(order: order, itemID: itemID, note: note, noteWasProvided: true)
                     },
+                    onSplitOrderItem: { order, itemID, pieces in
+                        updateCRMOrderItemSplit(order: order, itemID: itemID, pieces: pieces)
+                    },
                     onSearchSupplierContacts: { query in
                         await store.searchContacts(accessToken: session.currentAccessToken, contactType: "supplier", query: query)
                     },
@@ -1677,6 +1680,74 @@ struct HomeView: View {
                                 checkpointStarted: item.id == itemID ? nextStarted : item.orderItemCheckpointStarted,
                                 checkpointCompleted: item.id == itemID ? nextCompleted : item.orderItemCheckpointCompleted
                             )
+                        }
+                    )
+                )
+            } catch {
+                crmErrorMessage = resolveActionError(error)
+            }
+        }
+    }
+
+    /// Разложение позиции из «Товаров»: одна строка заказа заменяется несколькими,
+    /// если у штук разошлись статус или поставщик. Остальные позиции заказа не трогаем.
+    private func updateCRMOrderItemSplit(order: HomeOrder, itemID: Int, pieces: [CRMOrderItemSplitPiece]) {
+        guard let currentItem = order.items.first(where: { $0.id == itemID }) else { return }
+        guard pieces.reduce(0, { $0 + $1.quantity }) == currentItem.orderItemQuantity, !pieces.isEmpty else { return }
+        if pieces.count == 1,
+           let only = pieces.first,
+           only.quantity == currentItem.orderItemQuantity,
+           only.statusID == currentItem.orderItemStatusID,
+           normalizedSupplierName(only.supplier) == normalizedSupplierName(currentItem.orderItemSupplier),
+           only.sourceEstablishmentID == currentItem.orderItemSourceEstablishmentID,
+           only.destinationEstablishmentID == currentItem.orderItemDestinationEstablishmentID {
+            return
+        }
+
+        Task {
+            crmUpdatingDocumentKey = documentKey(kind: "order", id: order.id)
+            crmErrorMessage = nil
+            defer { crmUpdatingDocumentKey = nil }
+
+            do {
+                _ = try await store.updateOrder(
+                    accessToken: session.currentAccessToken,
+                    orderID: order.id,
+                    request: HomeOrderUpdateRequest(
+                        orderEstablishmentID: order.orderEstablishmentID,
+                        orderMethodID: order.orderMethodID,
+                        orderSubMethod: order.orderSubMethod,
+                        orderContactMethod: order.orderContactMethod,
+                        orderSalesChannel: order.orderSalesChannel,
+                        orderCustomer: order.orderCustomer,
+                        orderInfo: order.orderInfo,
+                        orderStatusID: order.orderStatusID,
+                        items: order.items.flatMap { item -> [HomeOrderItemCreateRequest] in
+                            guard item.id == itemID else {
+                                return [makeOrderItemRequest(item: item)]
+                            }
+                            return pieces.map { piece in
+                                let statusChanged = piece.statusID != item.orderItemStatusID
+                                let supplierChanged = normalizedSupplierName(piece.supplier) != normalizedSupplierName(item.orderItemSupplier)
+                                let resetCheckpoints = supplierChanged || (statusChanged && shouldResetChecklistState(for: piece.statusID))
+                                // Поставщик и маршрут берём как есть: nil здесь значит «снять»,
+                                // а не «оставить прежнее», как в точечной смене статуса.
+                                return HomeOrderItemCreateRequest(
+                                    productID: item.orderItemProductID,
+                                    productArticle: item.orderItemArticle,
+                                    productName: item.orderItemName,
+                                    orderItemQuantity: piece.quantity,
+                                    orderItemPrice: item.orderItemPrice,
+                                    orderItemStatusID: piece.statusID,
+                                    orderItemSupplier: piece.supplier,
+                                    orderItemNote: item.orderItemNote,
+                                    orderItemSourceEstablishmentID: piece.sourceEstablishmentID,
+                                    orderItemDestinationEstablishmentID: piece.destinationEstablishmentID,
+                                    orderItemCurrencyID: item.orderItemCurrencyID,
+                                    orderItemCheckpointStarted: resetCheckpoints ? false : item.orderItemCheckpointStarted,
+                                    orderItemCheckpointCompleted: resetCheckpoints ? false : item.orderItemCheckpointCompleted
+                                )
+                            }
                         }
                     )
                 )
