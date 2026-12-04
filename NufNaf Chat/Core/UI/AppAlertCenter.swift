@@ -38,6 +38,16 @@ final class AppAlertCenter: ObservableObject {
         )
     }
 
+    /// Действие не дошло до сервера. Одно окно вместо красной строки в карточке.
+    func showNoServerLink() {
+        guard current == nil else { return }
+        current = Alert(
+            title: "Нет связи с сервером",
+            message: "Дождитесь соединения и повторите действие.",
+            icon: "wifi.slash"
+        )
+    }
+
     /// Any other blocking message that has no inline surface to live in — e.g. a
     /// context-menu action that was refused (limit reached, action failed).
     func show(title: String, message: String, icon: String = "exclamationmark.triangle.fill") {
@@ -58,12 +68,32 @@ extension Error {
         }
         return false
     }
+
+    /// Запрос не дошёл до сервера или прокси ответил, что бэкенд недоступен.
+    /// Другие transport-тексты («не найден статус») сюда не входят.
+    var isNoServerLink: Bool {
+        guard let authError = self as? AuthServiceError else { return false }
+        switch authError {
+        case let .transport(message):
+            return message == "Не удалось связаться с сервером"
+        case let .backend(statusCode, _):
+            return [502, 503, 504].contains(statusCode)
+        case .invalidResponse:
+            return false
+        }
+    }
+
+    var isCancellation: Bool {
+        if self is CancellationError { return true }
+        if (self as? URLError)?.code == .cancelled { return true }
+        let ns = self as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
 }
 
 /// Funnels an action error into the right surface: a permission denial (403) is
 /// shown as the global "нет прав" overlay and yields `nil` so the caller hides
-/// its inline red message; any other error is returned verbatim for the caller
-/// to keep showing inline as before.
+/// its inline red message. Any other error is returned verbatim.
 ///
 /// Safe to call from any actor context — the overlay hop is bounced to the main
 /// actor internally.
@@ -72,7 +102,36 @@ func resolveActionError(_ error: Error) -> String? {
         Task { @MainActor in AppAlertCenter.shared.showPermissionDenied() }
         return nil
     }
+    if error.isNoServerLink {
+        Task { @MainActor in AppAlertCenter.shared.showNoServerLink() }
+        return nil
+    }
     return error.localizedDescription
+}
+
+/// Красный кружок — связи нет. Действие не стартует запрос и не ждёт, пока проверка
+/// сама это выяснит.
+@MainActor
+func blockedByOfflineLink() -> Bool {
+    guard ServerLink.shared.phase == .offline || !ServerLink.shared.interfaceUp else { return false }
+    AppAlertCenter.shared.showNoServerLink()
+    return true
+}
+
+/// Изменение заказа (статус, комментарий, сохранение) без связи — одно окно.
+/// Просмотр заказа сюда не приходит.
+func orderChangeError(_ error: Error) -> String? {
+    if error.isNoServerLink {
+        Task { @MainActor in AppAlertCenter.shared.showNoServerLink() }
+        return nil
+    }
+    return resolveActionError(error)
+}
+
+/// Обновление экрана при открытии. Нет связи и отмена ухода с экрана ничего не показывают.
+func quietViewError(_ error: Error) -> String? {
+    if error.isCancellation || error.isNoServerLink { return nil }
+    return resolveActionError(error)
 }
 
 /// Root-level overlay that renders the current app alert on top of everything.

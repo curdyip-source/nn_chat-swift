@@ -28,7 +28,7 @@ struct MessageStreamClient {
     func events(accessToken: String) -> AsyncThrowingStream<Data, Error> {
         AsyncThrowingStream { continuation in
             var request = URLRequest(url: (baseURL ?? AppConfig.apiBaseURL).appendingPathComponent("messages/stream"))
-            request.timeoutInterval = 86_400
+            request.timeoutInterval = 30
             request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -36,9 +36,13 @@ struct MessageStreamClient {
             request.assumesHTTP3Capable = false
 
             let configuration = URLSessionConfiguration.default
-            configuration.timeoutIntervalForRequest = 86_400
+            // Сервер шлёт пульс раз в 20 секунд. Если байт нет дольше 30 — поток мёртв,
+            // не ждём системную минуту, пока TCP сам заметит обрыв.
+            configuration.timeoutIntervalForRequest = 30
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.waitsForConnectivity = true
+            // Иначе оборванный поток не завершается, а ждёт сеть сутками,
+            // и приложение не замечает, что сервер уже недоступен.
+            configuration.waitsForConnectivity = false
 
             let delegate = SSEDelegate(continuation: continuation)
             let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)

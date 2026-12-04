@@ -42,3 +42,33 @@ struct MessageCache {
         try? FileManager.default.removeItem(at: fileURL)
     }
 }
+
+/// Справочник статусов, складов и валют. Без него меню статуса после перезапуска
+/// пустое и остаётся одна кнопка «Выполнить заказ».
+struct ReferenceDataCache {
+    let userID: Int
+
+    private var fileURL: URL? {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let folder = support.appendingPathComponent("ReferenceDataCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("reference-\(userID).json")
+    }
+
+    func load() -> HomeReferenceDataResponse? {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode(HomeReferenceDataResponse.self, from: data)
+    }
+
+    func save(_ data: HomeReferenceDataResponse) {
+        guard let fileURL, let encoded = try? JSONEncoder().encode(data) else { return }
+        try? encoded.write(to: fileURL, options: .atomic)
+    }
+
+    func clear() {
+        guard let fileURL else { return }
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+}

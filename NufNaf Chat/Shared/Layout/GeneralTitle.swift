@@ -11,6 +11,7 @@ struct GeneralTitle: View {
     static let contentHeight: CGFloat = 56
 
     @EnvironmentObject private var session: AppSession
+    @ObservedObject private var serverLink = ServerLink.shared
 
     let topInset: CGFloat
 
@@ -98,6 +99,10 @@ struct GeneralTitle: View {
                     Text("NufNaf")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(AppTheme.titleText)
+
+                    if case .authenticated = session.screenState {
+                        ServerLinkMark(phase: serverLink.phase)
+                    }
                 }
 
                 Spacer()

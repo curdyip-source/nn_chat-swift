@@ -104,7 +104,7 @@ final class APIEndpoints: @unchecked Sendable {
         defer { lock.withLock { isProbing = false } }
         var probe = URLRequest(url: bases[0].appending(path: "health").appending(path: "live"))
         probe.timeoutInterval = 5
-        guard let (_, response) = try? await URLSession.shared.data(for: probe),
+        guard let (_, response) = try? await Self.fetch(probe, session: .shared),
               let http = response as? HTTPURLResponse,
               (200 ..< 300).contains(http.statusCode) else { return }
         lock.withLock { currentIndex = 0 }
@@ -121,11 +121,12 @@ final class APIEndpoints: @unchecked Sendable {
     /// запрос пойдёт уже на рабочий, — а ошибка уходит пользователю.
     func perform(_ request: URLRequest, session: URLSession, safeToRetry: Bool) async throws -> (Data, URLResponse) {
         let base = current
+        let prepared = Self.shortenIdleTimeout(request)
         do {
-            let (data, response) = try await sendWithTransientRetry(self.request(request, on: base), session: session, safeToRetry: safeToRetry)
+            let (data, response) = try await sendWithTransientRetry(self.request(prepared, on: base), session: session, safeToRetry: safeToRetry)
             if let http = response as? HTTPURLResponse, Self.isGatewayFailure(http.statusCode),
                let next = failover(from: base), next != base, safeToRetry {
-                return try await session.data(for: self.request(request, on: next))
+                return try await Self.fetch(self.request(prepared, on: next), session: session)
             }
             return (data, response)
         } catch {
@@ -133,24 +134,59 @@ final class APIEndpoints: @unchecked Sendable {
                   safeToRetry || Self.neverReachedServer(error) else {
                 throw error
             }
-            return try await session.data(for: self.request(request, on: next))
+            return try await Self.fetch(self.request(prepared, on: next), session: session)
         }
     }
 
+    /// Обычный запрос не ждёт минуту, пока система признает, что сервер недоступен.
+    /// Длинные загрузки сами ставят больший интервал — его не укорачиваем.
+    private static func shortenIdleTimeout(_ request: URLRequest) -> URLRequest {
+        guard request.timeoutInterval == 60 else { return request }
+        var copy = request
+        copy.timeoutInterval = 12
+        return copy
+    }
+
     /// Протухшее keep-alive соединение (телефон спал, сменилась сеть) часто роняет ПЕРВЫЙ
-    /// запрос, хотя сервер доступен. Один повтор на том же адресе — до переключения.
+    /// запрос сразу, хотя сервер доступен. Один повтор — только на такой мгновенный обрыв.
+    /// Тайм-аут не повторяем: он уже ждал и второй раз только растягивает «нет связи».
     private func sendWithTransientRetry(_ request: URLRequest, session: URLSession, safeToRetry: Bool) async throws -> (Data, URLResponse) {
         do {
-            return try await session.data(for: request)
+            return try await Self.fetch(request, session: session)
         } catch {
             guard Self.isTransient(error), safeToRetry || Self.neverReachedServer(error) else { throw error }
-            return try await session.data(for: request)
+            return try await Self.fetch(request, session: session)
+        }
+    }
+
+    /// Даже если вызывающий сидит на главном акторе, сокет открывается на фоновой очереди.
+    /// Иначе первый запрос после установки билда на мёртвой сети держит касания,
+    /// хотя красный кружок уже зажёгся.
+    private static nonisolated func fetch(_ request: URLRequest, session: URLSession) async throws -> (Data, URLResponse) {
+        let box = SessionTaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let task = session.dataTask(with: request) { data, response, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if let data, let response {
+                            continuation.resume(returning: (data, response))
+                        } else {
+                            continuation.resume(throwing: URLError(.badServerResponse))
+                        }
+                    }
+                    box.start(task)
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 
     private static func isTransient(_ error: Error) -> Bool {
         guard let code = (error as? URLError)?.code else { return false }
-        return [.networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(code)
+        return code == .networkConnectionLost
     }
 
     /// Адрес недоступен: стоит попробовать второй. «Нет интернета» сюда не входит —
@@ -187,5 +223,32 @@ final class APIEndpoints: @unchecked Sendable {
         default:
             return request.value(forHTTPHeaderField: "Idempotency-Key") != nil
         }
+    }
+}
+
+/// Отмена могла прийти раньше, чем задача сессии успела сохраниться.
+private nonisolated final class SessionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    func start(_ task: URLSessionDataTask) {
+        lock.lock()
+        let shouldCancel = cancelled
+        self.task = task
+        lock.unlock()
+        if shouldCancel {
+            task.cancel()
+        } else {
+            task.resume()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
     }
 }

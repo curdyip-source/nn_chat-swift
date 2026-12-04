@@ -65,7 +65,10 @@ struct PriceSearchView: View {
     /// Тик SSE `price_suppliers_changed` (см. HomeStore): бэкенд принял новый прайс поставщика.
     var suppliersRevision = 0
     @State private var didSearch = false
+    @State private var hasCatalog = false
+    @State private var isRefreshingCatalog = false
     @State private var searchTask: Task<Void, Never>?
+    @ObservedObject private var serverLink = ServerLink.shared
 
     private var allSources: [String] { ["CL"] + suppliers.map(\.email) }
     private var allSelected: Bool { !allSources.isEmpty && selectedSources.count == allSources.count }
@@ -79,9 +82,19 @@ struct PriceSearchView: View {
         .background(Color.black.ignoresSafeArea())
         // Список прайсов живёт, пока живёт экран (до полного закрытия приложения). Без
         // опроса: бэкенд сам сообщает о новом прайсе поставщика (SSE) — тогда и перечитываем.
-        .task { await loadSuppliers() }
+        .task {
+            await loadSuppliers()
+            await refreshCatalog()
+        }
         .onChange(of: suppliersRevision) { _, _ in
-            Task { await loadSuppliers() }
+            Task {
+                await loadSuppliers()
+                await refreshCatalog()
+            }
+        }
+        .onChange(of: serverLink.phase) { _, phase in
+            guard phase == .online else { return }
+            Task { await refreshCatalog() }
         }
         .sheet(isPresented: $showSettings) {
             settingsSheet
@@ -178,7 +191,7 @@ struct PriceSearchView: View {
             Image(systemName: didSearch ? "magnifyingglass" : "tag")
                 .font(.system(size: 34))
                 .foregroundStyle(.white.opacity(0.22))
-            Text(didSearch ? "Ничего не найдено" : idleHint)
+            Text(didSearch ? emptySearchTitle : idleHint)
                 .font(.system(size: 15, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.5))
                 .multilineTextAlignment(.center)
@@ -186,6 +199,14 @@ struct PriceSearchView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 32)
+    }
+
+    private var emptySearchTitle: String {
+        let linkDown = !serverLink.interfaceUp || serverLink.phase != .online
+        if source == .prices, !hasCatalog, linkDown {
+            return "Прайсы ещё не скачаны. Откройте этот экран один раз при сети."
+        }
+        return "Ничего не найдено"
     }
 
     private var idleHint: String {
@@ -335,7 +356,19 @@ struct PriceSearchView: View {
     // MARK: - Data
 
     private func loadSuppliers() async {
+        hasCatalog = await !PriceCatalogStore.shared.isEmpty()
+        if suppliers.isEmpty {
+            let cached = await PriceCatalogStore.shared.suppliers()
+            if !cached.isEmpty {
+                suppliers = cached
+                if selectedSources.isEmpty { selectedSources = Set(allSources) }
+            }
+        }
         guard let token = session.currentAccessToken else { return }
+        guard ServerLink.shared.interfaceUp else {
+            if suppliers.isEmpty, selectedSources.isEmpty { selectedSources = ["CL"] }
+            return
+        }
         guard let list = try? await client.priceSuppliers(accessToken: token) else {
             // Сеть моргнула — оставляем, что было; на самом первом входе — хотя бы CL.
             if suppliers.isEmpty, selectedSources.isEmpty { selectedSources = ["CL"] }
@@ -384,20 +417,69 @@ struct PriceSearchView: View {
         isSearching = true
         defer { isSearching = false }
 
-        let result = source == .prices
-            ? await searchPrices(q, token: token)
-            : await searchRegistrations(q, token: token)
+        if source == .prices {
+            let local = await localPriceRows(q)
+            if Task.isCancelled { return }
+            let linkDown = !serverLink.interfaceUp || serverLink.phase != .online
+            if linkDown || !local.isEmpty {
+                rows = local
+                didSearch = true
+            }
+            if linkDown { return }
+            if let remote = await serverPriceRows(q, token: token) {
+                if Task.isCancelled { return }
+                rows = remote
+                didSearch = true
+            } else if rows.isEmpty {
+                rows = local
+                didSearch = true
+            }
+            return
+        }
+
+        let result = await searchRegistrations(q, token: token)
         if Task.isCancelled { return }
         rows = result
         didSearch = true
     }
 
-    private func searchPrices(_ q: String, token: String) async -> [DisplayRow] {
+    private func refreshCatalog() async {
+        guard !isRefreshingCatalog else { return }
+        guard serverLink.interfaceUp, serverLink.phase != .offline,
+              let token = session.currentAccessToken else { return }
+        isRefreshingCatalog = true
+        defer { isRefreshingCatalog = false }
+        guard let data = try? await client.priceCatalogData(accessToken: token),
+              await PriceCatalogStore.shared.replace(json: data) else { return }
+        hasCatalog = true
+        if suppliers.isEmpty {
+            let cached = await PriceCatalogStore.shared.suppliers()
+            if !cached.isEmpty {
+                suppliers = cached
+                if selectedSources.isEmpty { selectedSources = Set(allSources) }
+            }
+        }
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+            scheduleSearch(immediate: true)
+        }
+    }
+
+    private func localPriceRows(_ q: String) async -> [DisplayRow] {
+        let emails = allSelected ? [] : Array(selectedSources)
+        let local = await PriceCatalogStore.shared.search(query: q, sources: emails, strict: mode == .strict)
+        return displayRows(local)
+    }
+
+    private func serverPriceRows(_ q: String, token: String) async -> [DisplayRow]? {
         let emails = allSelected ? [] : Array(selectedSources)
         guard let res = try? await client.priceSearch(accessToken: token, query: q, emails: emails, strict: mode == .strict) else {
-            return []
+            return nil
         }
-        return res.map { r in
+        return displayRows(res)
+    }
+
+    private func displayRows(_ res: [PriceSearchResult]) -> [DisplayRow] {
+        res.map { r in
             DisplayRow(
                 id: r.rowID,
                 name: r.name,

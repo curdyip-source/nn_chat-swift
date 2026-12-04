@@ -264,7 +264,7 @@ struct ProfileEditorView: View {
                 selectedPhotoItem = nil
                 didUploadPhoto = true
             } catch let error as AuthServiceError {
-                errorMessage = error.errorDescription
+                errorMessage = resolveActionError(error)
                 return
             } catch {
                 errorMessage = "Не удалось загрузить фото профиля"
@@ -319,7 +319,7 @@ struct ProfileEditorView: View {
             }
             onClose()
         } catch let error as AuthServiceError {
-            errorMessage = error.errorDescription
+            errorMessage = resolveActionError(error)
         } catch {
             errorMessage = "Не удалось сохранить профиль"
         }

@@ -407,7 +407,7 @@ struct CdekWaybillSheet: View {
                 onCreated(result)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = orderChangeError(error)
                 submitting = false
             }
         }

@@ -2390,7 +2390,7 @@ struct ComposerSheetView: View {
                 onOrderUpdated?(updatedOrder)
                 onClose()
             } catch {
-                submitErrorMessage = resolveActionError(error)
+                submitErrorMessage = orderChangeError(error)
             }
             return
         }

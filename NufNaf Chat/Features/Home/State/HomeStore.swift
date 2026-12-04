@@ -54,6 +54,7 @@ final class HomeStore: ObservableObject {
 
     // Incremental sync state: local cache keyed per user + the server delta cursor.
     private var cache: MessageCache?
+    private var referenceCache: ReferenceDataCache?
     private var syncCursor: String?
     private var isSyncing = false
     /// Идёт фоновая подгрузка истории (первый вход): дельта-синк ждёт её окончания.
@@ -260,6 +261,7 @@ final class HomeStore: ObservableObject {
             return
         }
 
+        ServerLink.shared.markConnecting()
         isLoading = true
         defer { isLoading = false }
 
@@ -269,6 +271,7 @@ final class HomeStore: ObservableObject {
         do {
             referenceData = try await client.getReferenceData(accessToken: accessToken)
             AppVersionGate.shared.update(minBuild: referenceData.minSupportedIosBuild)
+            referenceCache?.save(referenceData)
         } catch {
         }
 
@@ -310,6 +313,12 @@ final class HomeStore: ObservableObject {
         isLoadingHistory = false
         let cache = MessageCache(userID: userID)
         self.cache = cache
+        let referenceCache = ReferenceDataCache(userID: userID)
+        self.referenceCache = referenceCache
+        if let cached = referenceCache.load() {
+            referenceData = cached
+            AppVersionGate.shared.update(minBuild: cached.minSupportedIosBuild)
+        }
         if let cached = cache.load() {
             syncCursor = cached.cursor
             messages = reconcileMessages(with: cached.messages)
@@ -330,6 +339,7 @@ final class HomeStore: ObservableObject {
         }
         isSyncing = true
         defer { isSyncing = false }
+        ServerLink.shared.beginAttempt()
 
         do {
             var cursor = syncCursor
@@ -341,10 +351,14 @@ final class HomeStore: ObservableObject {
                 if !response.hasMore { break }
             }
             loadErrorMessage = nil
+            ServerLink.shared.markOnline()
             persistCache()
+            await refreshReferenceData(accessToken: accessToken)
         } catch {
-            // Keep the cached feed on screen; report the transport error like before.
+            if error.isCancellation { return }
+            // Лента из кеша остаётся. Связь показывает точка в шапке, не красная строка.
             loadErrorMessage = error.localizedDescription
+            ServerLink.shared.markOffline()
         }
     }
 
@@ -355,18 +369,25 @@ final class HomeStore: ObservableObject {
     private func bootstrapFromLatest(accessToken: String) async {
         let generation = feedGeneration
         isSyncing = true
+        ServerLink.shared.beginAttempt()
         let first: HomeMessageHistoryResponse
         do {
-            first = try await client.fetchMessageHistory(accessToken: accessToken, before: nil, limit: 100)
+            first = try await client.fetchMessageHistory(accessToken: accessToken, before: nil, limit: 100, linkProbe: true)
         } catch {
+            if error.isCancellation {
+                isSyncing = false
+                return
+            }
             isSyncing = false
             loadErrorMessage = error.localizedDescription
+            ServerLink.shared.markOffline()
             return
         }
         isSyncing = false
         guard generation == feedGeneration else { return }
         applySyncItems(first.items.map { .message($0) })
         loadErrorMessage = nil
+        ServerLink.shared.markOnline()
         let handoverCursor = first.syncCursor ?? ""
 
         guard first.hasMore else {
@@ -464,6 +485,18 @@ final class HomeStore: ObservableObject {
         }
     }
 
+    /// Справочник маленький. После возврата сети подтягиваем заново: меню статусов
+    /// живёт не в карточке заказа, а отдельно, и без этого после офлайна не возвращается.
+    private func refreshReferenceData(accessToken: String) async {
+        do {
+            let fresh = try await client.getReferenceData(accessToken: accessToken)
+            referenceData = fresh
+            AppVersionGate.shared.update(minBuild: fresh.minSupportedIosBuild)
+            referenceCache?.save(fresh)
+        } catch {
+        }
+    }
+
     private func persistCache() {
         guard let cache else { return }
         cache.save(CachedChatFeed(messages: messages.filter { !$0.isLocalOnly }, cursor: syncCursor))
@@ -484,20 +517,79 @@ final class HomeStore: ObservableObject {
     func runRealtime(accessToken: String?) async {
         guard let accessToken else { return }
         while !Task.isCancelled {
-            await syncDelta(accessToken: accessToken)
-            do {
-                for try await payload in stream.events(accessToken: accessToken) {
+            if !ServerLink.shared.interfaceUp {
+                ServerLink.shared.markOffline()
+                await ServerLink.shared.waitUntilInterfaceUp()
+                if Task.isCancelled { return }
+                continue
+            }
+            let attempt = Task { [weak self] in
+                guard let self else { return }
+                await self.syncDelta(accessToken: accessToken)
+                if Task.isCancelled || !ServerLink.shared.interfaceUp { return }
+                try? await self.watchServer(accessToken: accessToken)
+            }
+            ServerLink.shared.beginLinkAttempt(attempt)
+            await attempt.value
+            if Task.isCancelled { return }
+            // Сервер ещё не ответил, сеть на месте — короткая пауза и снова.
+            // Если за эту паузу сеть пропадёт и вернётся, попытку оборвёт монитор.
+            if ServerLink.shared.interfaceUp, ServerLink.shared.phase != .online {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    /// Пока кружок зелёный, раз в несколько секунд спрашиваем сервер коротким запросом.
+    /// Оборванный поток сам молчит около минуты — из-за этого точка и зависание.
+    private func watchServer(accessToken: String) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                for try await payload in self.stream.events(accessToken: accessToken) {
                     if Task.isCancelled { return }
-                    // Decode here (main actor) — the model's Decodable conformance is main-actor isolated.
+                    if !ServerLink.shared.interfaceUp {
+                        ServerLink.shared.markOffline()
+                        return
+                    }
+                    ServerLink.shared.markOnline()
                     if let event = try? JSONDecoder().decode(MessageStreamEvent.self, from: payload) {
-                        applyStreamEvent(event, accessToken: accessToken)
+                        self.applyStreamEvent(event, accessToken: accessToken)
                     }
                 }
-            } catch {
-                // Connection dropped — fall through to back off and reconnect.
             }
-            if Task.isCancelled { return }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            group.addTask { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    if !ServerLink.shared.interfaceUp {
+                        ServerLink.shared.markOffline()
+                        return
+                    }
+                    let alive = await self?.probeServer() ?? false
+                    if Task.isCancelled { return }
+                    if !alive || !ServerLink.shared.interfaceUp {
+                        ServerLink.shared.markOffline()
+                        return
+                    }
+                    try await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+            try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Короткий запрос «жив ли сервер». Три секунды, без повторов: либо ответил, либо связи нет.
+    private func probeServer() async -> Bool {
+        guard ServerLink.shared.interfaceUp else { return false }
+        var request = URLRequest(url: APIEndpoints.shared.current.appending(path: "health").appending(path: "live"))
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3
+        do {
+            let (_, response) = try await APIEndpoints.shared.perform(request, session: .shared, safeToRetry: false)
+            guard let http = response as? HTTPURLResponse else { return false }
+            return (200 ..< 300).contains(http.statusCode)
+        } catch {
+            return false
         }
     }
 

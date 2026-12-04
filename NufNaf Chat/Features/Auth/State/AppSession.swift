@@ -53,6 +53,13 @@ final class AppSession: ObservableObject {
             return
         }
 
+        // Лента уже лежит в кеше. Чёрный экран с крутилкой — это ожидание /auth/me,
+        // а без сети запрос висит до таймаута. Открываем сохранённую сессию сразу
+        // и сверяем её с сервером уже на открытом экране.
+        if case .loading = screenState {
+            setAuthenticated(storedSession.user)
+        }
+
         do {
             let meResponse = try await client.me(accessToken: storedSession.accessToken)
             saveStoredSession(StoredSession(
@@ -193,6 +200,7 @@ final class AppSession: ObservableObject {
         // их не удаляет, а лента строится из кэш+дельта. После очистки перезаход = полный синк.
         if let userID = stored?.user.userID {
             MessageCache(userID: userID).clear()
+            ReferenceDataCache(userID: userID).clear()
         }
         clearStoredSession()
         screenState = .login

@@ -55,7 +55,7 @@ final class TodoStore: ObservableObject {
             hasLoadedOnce = true
             errorMessage = nil
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
         }
     }
 
@@ -115,7 +115,7 @@ final class TodoStore: ObservableObject {
             }
             items.append(item)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
         }
     }
 
@@ -138,7 +138,7 @@ final class TodoStore: ObservableObject {
             let updated = try await client.updateTodo(accessToken: accessToken, todoID: item.id, request: request)
             replaceLocally(updated)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
             await load(accessToken: accessToken)
         }
     }
@@ -153,7 +153,7 @@ final class TodoStore: ObservableObject {
             let updated = try await client.setTodoCompleted(accessToken: accessToken, todoID: item.id, completed: completed)
             replaceLocally(updated)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
             await load(accessToken: accessToken)
         }
     }
@@ -167,7 +167,7 @@ final class TodoStore: ObservableObject {
             let updated = try await client.setTodoArchived(accessToken: accessToken, todoID: item.id, archived: true)
             replaceLocally(updated)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
             await load(accessToken: accessToken)
         }
     }
@@ -178,7 +178,7 @@ final class TodoStore: ObservableObject {
         do {
             try await client.deleteTodo(accessToken: accessToken, todoID: item.id)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
             await load(accessToken: accessToken)
         }
     }
@@ -199,7 +199,7 @@ final class TodoStore: ObservableObject {
             let board = try await client.reorderTodos(accessToken: accessToken, order: items.map(\.id))
             apply(board)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
             await load(accessToken: accessToken)
         }
     }
@@ -213,7 +213,7 @@ final class TodoStore: ObservableObject {
             let created = try await client.createTodoList(accessToken: accessToken, name: trimmed)
             lists.append(created)
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
         }
     }
 
@@ -226,7 +226,7 @@ final class TodoStore: ObservableObject {
                 lists[index] = updated
             }
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
         }
     }
 
@@ -240,7 +240,7 @@ final class TodoStore: ObservableObject {
                 items[index].listID = nil
             }
         } catch {
-            errorMessage = resolveActionError(error)
+            errorMessage = quietViewError(error)
         }
     }
 

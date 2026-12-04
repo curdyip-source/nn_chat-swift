@@ -2,7 +2,7 @@ import Foundation
 
 /// Поставщик с актуальным прайсом (из nn_vla). CL добавляется в список источников
 /// на клиенте отдельно.
-struct PriceSupplier: Decodable, Identifiable, Hashable {
+nonisolated struct PriceSupplier: Decodable, Identifiable, Hashable {
     let email: String
     let date: String
 
@@ -15,7 +15,7 @@ struct PriceSuppliersResponse: Decodable {
 
 /// Строка живого поиска по прайс-листам. Цена приходит строкой ("12.00"),
 /// id дублируется между источниками — для идентичности используем rowID.
-struct PriceSearchResult: Decodable, Hashable {
+nonisolated struct PriceSearchResult: Codable, Hashable {
     let id: Int
     let code: String?
     let name: String
@@ -31,6 +31,10 @@ struct PriceSearchResult: Decodable, Hashable {
 
     var rowID: String { "\(source)-\(id)" }
     var isCL: Bool { source == "CL" }
+}
+
+nonisolated struct PriceCatalogResponse: Decodable {
+    let items: [PriceSearchResult]
 }
 
 struct PriceSearchResponse: Decodable {

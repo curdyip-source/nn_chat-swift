@@ -32,13 +32,14 @@ struct HomeAPIClient {
             queryItems: queryItems,
             method: "GET",
             body: Optional<String>.none,
-            accessToken: accessToken
+            accessToken: accessToken,
+            linkProbe: true
         )
     }
 
     /// Лента «с конца»: без `before` — последние сообщения (+ отметка дельта-синка),
     /// с `before` — следующая страница старше.
-    func fetchMessageHistory(accessToken: String, before: String?, limit: Int) async throws -> HomeMessageHistoryResponse {
+    func fetchMessageHistory(accessToken: String, before: String?, limit: Int, linkProbe: Bool = false) async throws -> HomeMessageHistoryResponse {
         var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
         if let before, !before.isEmpty {
             queryItems.append(URLQueryItem(name: "before", value: before))
@@ -48,7 +49,8 @@ struct HomeAPIClient {
             queryItems: queryItems,
             method: "GET",
             body: Optional<String>.none,
-            accessToken: accessToken
+            accessToken: accessToken,
+            linkProbe: linkProbe
         )
     }
 
@@ -171,6 +173,27 @@ struct HomeAPIClient {
     }
 
     // MARK: - Прайс (прокси к nn_vla)
+
+    /// Полная копия прайс-листов. Разбор JSON — не здесь: на главном акторе он
+    /// замирает экран. Тайм-аут длинный, сервер собирает десятки тысяч строк.
+    func priceCatalogData(accessToken: String) async throws -> Data {
+        guard let endpoint = buildURL(path: "price/catalog", queryItems: []) else {
+            throw AuthServiceError.invalidResponse
+        }
+        let (data, httpResponse) = try await performAuthorizedRequest(accessToken: accessToken) { token in
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 120
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            return request
+        }
+        guard (200 ..< 300).contains(httpResponse.statusCode) else {
+            let message = (try? JSONDecoder().decode(APIErrorEnvelope.self, from: data).error.message) ?? HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
+            throw AuthServiceError.backend(statusCode: httpResponse.statusCode, message: message)
+        }
+        return data
+    }
 
     func priceSuppliers(accessToken: String) async throws -> [PriceSupplier] {
         let response: PriceSuppliersResponse = try await send(
@@ -325,6 +348,7 @@ struct HomeAPIClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 120
             request.httpBody = buildMultipartBody(boundary: boundary, filename: filename, fileData: jpegData)
             return request
         }
@@ -353,6 +377,7 @@ struct HomeAPIClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 120
             request.httpBody = buildMessageAttachmentMultipartBody(
                 boundary: boundary,
                 attachmentKind: attachmentKind,
@@ -366,7 +391,8 @@ struct HomeAPIClient {
     }
 
     func downloadAttachment(from url: URL) async throws -> (data: Data, response: HTTPURLResponse) {
-        let request = URLRequest(url: url)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
         let data: Data
         let response: URLResponse
         do {
@@ -665,13 +691,14 @@ struct HomeAPIClient {
         method: String,
         body: RequestBody?,
         accessToken: String,
-        idempotencyKey: String? = nil
+        idempotencyKey: String? = nil,
+        linkProbe: Bool = false
     ) async throws -> ResponseBody {
         guard let endpoint = buildURL(path: path, queryItems: queryItems) else {
             throw AuthServiceError.invalidResponse
         }
         let encodedBody = try body.map { try JSONEncoder().encode($0) }
-        let (data, httpResponse) = try await performAuthorizedRequest(accessToken: accessToken) { token in
+        let (data, httpResponse) = try await performAuthorizedRequest(accessToken: accessToken, linkProbe: linkProbe) { token in
             var request = URLRequest(url: endpoint)
             request.httpMethod = method
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -726,10 +753,11 @@ struct HomeAPIClient {
 
     private func performAuthorizedRequest(
         accessToken: String,
+        linkProbe: Bool = false,
         requestBuilder: @escaping (String) throws -> URLRequest
     ) async throws -> (data: Data, response: HTTPURLResponse) {
         let initialRequest = try requestBuilder(accessToken)
-        let initialResult = try await execute(request: initialRequest)
+        let initialResult = try await execute(request: initialRequest, linkProbe: linkProbe)
 
         guard initialResult.response.statusCode == 401,
               let refreshedAccessToken = try await refreshAccessTokenIfNeeded(expiredAccessToken: accessToken) else {
@@ -737,24 +765,45 @@ struct HomeAPIClient {
         }
 
         let retriedRequest = try requestBuilder(refreshedAccessToken)
-        return try await execute(request: retriedRequest)
+        return try await execute(request: retriedRequest, linkProbe: linkProbe)
     }
 
     /// Запрос — через APIEndpoints: текущий адрес, повтор после обрыва и переключение на
     /// резервный адрес, если основной недоступен. Повтор только там, где он не задвоит
     /// запись: GET/PUT/DELETE или POST с Idempotency-Key (иначе потерянный ответ на
     /// обработанный POST привёл бы к дублю заказа/сообщения).
-    private func execute(request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
+    private func execute(request: URLRequest, linkProbe: Bool = false) async throws -> (data: Data, response: HTTPURLResponse) {
+        // Красная точка и крутилка — связи ещё нет. Действие не ждёт, пока
+        // проверка дотерпит до красного: окно «нет связи» сразу.
+        // Исключение — фоновая проверка ленты: иначе после обрыва точка
+        // никогда не стала бы снова зелёной.
+        let link = ServerLink.shared
+        if !link.interfaceUp || (link.phase != .online && !linkProbe) {
+            throw AuthServiceError.transport("Не удалось связаться с сервером")
+        }
+
+        var outbound = request
+        if linkProbe {
+            outbound.timeoutInterval = 3
+        }
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await APIEndpoints.shared.perform(request, session: session, safeToRetry: APIEndpoints.isSafeToRetry(request))
+            let safe = linkProbe ? false : APIEndpoints.isSafeToRetry(outbound)
+            (data, response) = try await APIEndpoints.shared.perform(outbound, session: session, safeToRetry: safe)
         } catch {
+            if error.isCancellation { throw error }
+            ServerLink.shared.markOffline()
             throw AuthServiceError.transport("Не удалось связаться с сервером")
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw AuthServiceError.invalidResponse
+        }
+        if [502, 503, 504].contains(httpResponse.statusCode) {
+            ServerLink.shared.markOffline()
+        } else {
+            ServerLink.shared.markOnline()
         }
 
         return (data, httpResponse)
