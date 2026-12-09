@@ -92,7 +92,8 @@ struct InactiveAccountView: View {
                 userVerifiedUserID: nil,
                 userCreatedAt: nil,
                 userEstablishmentRoles: nil,
-                userSections: nil
+                userSections: nil,
+                userPushPreferences: nil
             ),
             onBackToLogin: {}
         )

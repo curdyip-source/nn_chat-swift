@@ -65,6 +65,13 @@ struct ComposerSheetView: View {
     @State var shippingCost = ""
     @State var shippingCurrencyID: Int?
     @State var priceValidationAlertItemID: UUID?
+    /// Выбор «Перемещение» / «Заказ поставщику» и подтверждение смены статуса всех позиций.
+    @State var pendingBulkItemStatusID: Int?
+    @State var movementPrompt: ComposerItemStatusPrompt?
+    @State var supplierPrompt: ComposerItemStatusPrompt?
+    @State var supplierQuery = ""
+    @State var supplierResults: [HomeContact] = []
+    @State var isSearchingSuppliers = false
     @State var selectedSection: ComposerSection = .info
     @State var activeSection: ComposerSection?
     @State var pendingSection: ComposerSection?
@@ -93,7 +100,6 @@ struct ComposerSheetView: View {
     /// та же форма, что и при создании, сохраняет через PUT документа.
     let editingInventory: HomeInventory?
     let editingProductRegistration: HomeProductRegistration?
-    let editingItemStatusIDs: [Int: Int?]
     @ObservedObject var store: HomeStore
     let onClose: () -> Void
     let onOrderUpdated: ((HomeOrder) -> Void)?
@@ -106,7 +112,6 @@ struct ComposerSheetView: View {
         editingOrder: HomeOrder? = nil,
         editingInventory: HomeInventory? = nil,
         editingProductRegistration: HomeProductRegistration? = nil,
-        editingItemStatusIDs: [Int: Int?] = [:],
         store: HomeStore,
         onClose: @escaping () -> Void,
         onOrderUpdated: ((HomeOrder) -> Void)? = nil,
@@ -117,7 +122,6 @@ struct ComposerSheetView: View {
         self.editingOrder = editingOrder
         self.editingInventory = editingInventory
         self.editingProductRegistration = editingProductRegistration
-        self.editingItemStatusIDs = editingItemStatusIDs
         self.store = store
         self.onClose = onClose
         self.onOrderUpdated = onOrderUpdated
@@ -148,6 +152,13 @@ struct ComposerSheetView: View {
         _selectedContactID = State(initialValue: editingOrder?.orderContactID)
         _info = State(initialValue: editingOrder?.orderInfo ?? "")
         _selectedItems = State(initialValue: editingOrder?.items.map(HomeComposerItemDraft.init) ?? [])
+    }
+
+    /// Позиция, для которой открыт лист маршрута или поставщика.
+    struct ComposerItemStatusPrompt: Identifiable {
+        let itemID: UUID
+        let statusID: Int
+        var id: UUID { itemID }
     }
 
     enum ComposerSection: String, CaseIterable, Identifiable {
@@ -273,6 +284,9 @@ struct ComposerSheetView: View {
                 activeSection = selectedSection
                 pendingSection = selectedSection
             }
+        }
+        .overlay {
+            composerItemStatusOverlay
         }
     }
 

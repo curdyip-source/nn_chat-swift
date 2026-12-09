@@ -45,22 +45,38 @@ extension ComposerSheetView {
         return AnyView(VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    // Статус — перед наименованием: при чистке заказа глаз ищет сначала его,
-                    // а наименования у позиций длинные и похожие. Бабл вставлен в текст
-                    // картинкой: рядом с наименованием (HStack) перенос второй строки уходил
-                    // бы под наименование, а без картинки подложку внутри текста не нарисовать.
-                    Group {
-                        if let badge = editingItemBadge(for: itemValue),
-                           let badgeImage = statusBadgeImage(title: badge.title, color: badge.color) {
-                            Text("\(Text(badgeImage).baselineOffset(-3)) \(itemValue.name)")
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                        } else {
+                    // Как в СРМ: тап — статус этой позиции, удержание — статус всех.
+                    // «Перемещение» и «Заказ поставщику» только по одной: им нужно своё окно.
+                    if editingOrder != nil {
+                        HStack(alignment: .top, spacing: 8) {
+                            let status = composerItemStatusPresentation(for: itemValue)
+                            CRMOrderItemStatusControl(
+                                title: status.title,
+                                color: status.color,
+                                statuses: orderProductStatuses,
+                                bulkStatuses: CRMOrderItemStatusControl.bulkOptions(from: orderProductStatuses),
+                                selectedStatusID: itemValue.statusID,
+                                isDisabled: orderProductStatuses.isEmpty,
+                                onSelect: { statusID in
+                                    selectComposerItemStatus(itemID: itemValue.id, statusID: statusID)
+                                },
+                                onRequestBulkStatus: { statusID in
+                                    dismissKeyboard()
+                                    pendingBulkItemStatusID = statusID
+                                }
+                            )
+
                             Text(itemValue.name)
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                    } else {
+                        Text(itemValue.name)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if isNewProduct {
                         Text("новый товар")
@@ -185,49 +201,15 @@ extension ComposerSheetView {
     }
 
 
-    /// Готовые картинки баблов: статусов в заказе немного, а перерисовок карточек много.
-    static var statusBadgeImages: [StatusBadgeKey: Image] = [:]
-
-    struct StatusBadgeKey: Hashable {
-        let title: String
-        let color: Color
+    var orderProductStatuses: [HomeStatus] {
+        store.referenceData.statuses.filter { $0.statusType == "order_products" }
     }
 
-    /// Бабл статуса картинкой — чтобы он встал внутрь текста наименования.
-    func statusBadgeImage(title: String, color: Color) -> Image? {
-        let key = StatusBadgeKey(title: title, color: color)
-        if let cached = Self.statusBadgeImages[key] {
-            return cached
-        }
-
-        let badge = Text(title)
-            .font(.system(size: 10, weight: .bold, design: .rounded))
-            .foregroundStyle(color)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.14), in: Capsule())
-
-        let renderer = ImageRenderer(content: badge)
-        renderer.scale = UITraitCollection.current.displayScale
-        guard let uiImage = renderer.uiImage else { return nil }
-
-        let image = Image(uiImage: uiImage).renderingMode(.original)
-        Self.statusBadgeImages[key] = image
-        return image
-    }
-
-    /// Бабл статуса позиции редактируемого заказа. Статус берём текущий: его могли
-    /// поменять в карточке заказа, пока форма редактирования открыта.
-    func editingItemBadge(for item: HomeComposerItemDraft) -> (title: String, color: Color)? {
-        guard let existingItem = resolveEditingOrderItem(for: item) else { return nil }
-
-        if let statusID = resolveEditingOrderItemStatusID(for: item),
-           let status = store.referenceData.statuses.first(where: { $0.statusType == "order_products" && $0.id == statusID }) {
+    func composerItemStatusPresentation(for item: HomeComposerItemDraft) -> (title: String, color: Color) {
+        if let status = orderProductStatuses.first(where: { $0.id == item.statusID }) {
             return (status.statusStatus, BusinessDocumentColors.statusColor(status.statusColor))
         }
-
-        guard let title = existingItem.orderItemStatus, !title.isEmpty else { return nil }
-        return (title, BusinessDocumentColors.statusColor(existingItem.orderItemStatusColor))
+        return ("Статус", Color(uiColor: .secondaryLabel))
     }
 
     func currencyButtonTitle(for currencyID: Int?) -> String {
@@ -393,19 +375,21 @@ extension ComposerSheetView {
                         orderStatusID: editingOrder.orderStatusID,
                         items: selectedItems.map {
                             let existingItem = resolveEditingOrderItem(for: $0)
+                            let checkpoints = checkpointsForSubmit(item: $0, existing: existingItem)
                             return HomeOrderItemCreateRequest(
                                 productID: $0.productID,
                                 productArticle: $0.productID == nil ? normalized($0.article) : nil,
                                 productName: $0.productID == nil ? (normalized($0.name) ?? "Позиция") : nil,
                                 orderItemQuantity: max($0.quantity, 1),
                                 orderItemPrice: normalizedPrice($0.price),
-                                orderItemStatusID: resolveEditingOrderItemStatusID(for: $0),
+                                orderItemStatusID: $0.statusID,
+                                orderItemSupplier: $0.supplier,
                                 orderItemNote: existingItem?.orderItemNote,
-                                orderItemSourceEstablishmentID: existingItem?.orderItemSourceEstablishmentID,
-                                orderItemDestinationEstablishmentID: existingItem?.orderItemDestinationEstablishmentID,
+                                orderItemSourceEstablishmentID: $0.sourceEstablishmentID,
+                                orderItemDestinationEstablishmentID: $0.destinationEstablishmentID,
                                 orderItemCurrencyID: $0.currencyID,
-                                orderItemCheckpointStarted: existingItem?.orderItemCheckpointStarted ?? false,
-                                orderItemCheckpointCompleted: existingItem?.orderItemCheckpointCompleted ?? false
+                                orderItemCheckpointStarted: checkpoints.started,
+                                orderItemCheckpointCompleted: checkpoints.completed
                             )
                         },
                         orderContact: kind == .order ? .set(selectedContactID) : .keep
@@ -560,16 +544,176 @@ extension ComposerSheetView {
             userVerifiedUserID: nil,
             userCreatedAt: nil,
             userEstablishmentRoles: nil,
-            userSections: nil
+            userSections: nil,
+            userPushPreferences: nil
         )
     }
 
-    func resolveEditingOrderItemStatusID(for item: HomeComposerItemDraft) -> Int? {
-        if let existingItem = resolveEditingOrderItem(for: item) {
-            return editingItemStatusIDs[existingItem.id] ?? existingItem.orderItemStatusID
-        }
+    /// Чек-лист позиции сбрасывается так же, как при смене статуса в карточке заказа:
+    /// вход в «Заказ поставщику»/«Перемещение» или смена поставщика.
+    func checkpointsForSubmit(item: HomeComposerItemDraft, existing: HomeOrderItem?) -> (started: Bool, completed: Bool) {
+        let started = existing?.orderItemCheckpointStarted ?? false
+        let completed = existing?.orderItemCheckpointCompleted ?? false
+        guard let existing else { return (started, completed) }
+        let statusChanged = existing.orderItemStatusID != item.statusID
+        let supplierChanged = normalizedSupplier(existing.orderItemSupplier) != normalizedSupplier(item.supplier)
+        let reset = supplierChanged || (statusChanged && resetsChecklist(item.statusID))
+        return reset ? (false, false) : (started, completed)
+    }
 
-        return item.statusID
+    func resetsChecklist(_ statusID: Int?) -> Bool {
+        guard let status = orderProductStatuses.first(where: { $0.id == statusID }) else { return false }
+        return status.statusStatus == "Заказ поставщику" || status.statusStatus == "Перемещение"
+    }
+
+    func normalizedSupplier(_ value: String?) -> String {
+        value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    func selectComposerItemStatus(itemID: UUID, statusID: Int) {
+        guard let index = selectedItems.firstIndex(where: { $0.id == itemID }) else { return }
+        guard selectedItems[index].statusID != statusID else { return }
+        guard let status = orderProductStatuses.first(where: { $0.id == statusID }) else { return }
+        dismissKeyboard()
+
+        if status.statusStatus == "Перемещение" {
+            movementPrompt = ComposerItemStatusPrompt(itemID: itemID, statusID: statusID)
+            return
+        }
+        if status.statusStatus == "Заказ поставщику" {
+            beginSupplierPrompt(itemID: itemID, statusID: statusID, currentSupplier: selectedItems[index].supplier)
+            return
+        }
+        selectedItems[index].statusID = statusID
+    }
+
+    /// Удержание на бабле: тот же статус всем позициям списка. «Заказ поставщику»
+    /// и «Перемещение» в этот список не входят — их выбирают по одной.
+    func applyComposerBulkStatus(_ statusID: Int) {
+        for index in selectedItems.indices where selectedItems[index].statusID != statusID {
+            selectedItems[index].statusID = statusID
+        }
+    }
+
+    func beginSupplierPrompt(itemID: UUID, statusID: Int, currentSupplier: String?) {
+        supplierPrompt = ComposerItemStatusPrompt(itemID: itemID, statusID: statusID)
+        supplierQuery = currentSupplier ?? ""
+        supplierResults = []
+        isSearchingSuppliers = true
+        searchComposerSuppliers(supplierQuery)
+    }
+
+    func searchComposerSuppliers(_ query: String) {
+        guard supplierPrompt != nil else { return }
+        isSearchingSuppliers = true
+        let expectedQuery = query
+        Task {
+            let results = await store.searchContacts(accessToken: session.currentAccessToken, contactType: "supplier", query: expectedQuery)
+            guard supplierPrompt != nil, supplierQuery == expectedQuery else { return }
+            supplierResults = results
+            isSearchingSuppliers = false
+        }
+    }
+
+    func dismissSupplierPrompt() {
+        supplierPrompt = nil
+        supplierResults = []
+        isSearchingSuppliers = false
+    }
+
+    func applyComposerSupplier(_ raw: String?) {
+        guard let prompt = supplierPrompt, let index = selectedItems.firstIndex(where: { $0.id == prompt.itemID }) else {
+            dismissSupplierPrompt()
+            return
+        }
+        selectedItems[index].statusID = prompt.statusID
+        if let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            selectedItems[index].supplier = trimmed
+        }
+        dismissSupplierPrompt()
+    }
+
+    func applyComposerMovement(sourceID: Int, destinationID: Int) {
+        guard let prompt = movementPrompt, let index = selectedItems.firstIndex(where: { $0.id == prompt.itemID }) else {
+            movementPrompt = nil
+            return
+        }
+        selectedItems[index].statusID = prompt.statusID
+        selectedItems[index].sourceEstablishmentID = sourceID
+        selectedItems[index].destinationEstablishmentID = destinationID
+        movementPrompt = nil
+    }
+
+    @ViewBuilder
+    var composerItemStatusOverlay: some View {
+        if let statusID = pendingBulkItemStatusID, let orderID = editingOrder?.id {
+            let statusTitle = orderProductStatuses.first(where: { $0.id == statusID })?.statusStatus ?? "Статус"
+            AppConfirmCard(
+                title: "Изменить статус всех товаров?",
+                message: "Текущее действие изменит статус всех товаров заказа №\(orderID) на «\(statusTitle)».",
+                buttons: [
+                    AppConfirmButton(label: "Изменить", style: .primary) {
+                        pendingBulkItemStatusID = nil
+                        applyComposerBulkStatus(statusID)
+                    },
+                    AppConfirmButton(label: "Отмена", style: .cancel) {
+                        pendingBulkItemStatusID = nil
+                    },
+                ]
+            )
+            .transition(.opacity)
+        } else if movementPrompt != nil || supplierPrompt != nil {
+            ZStack {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        movementPrompt = nil
+                        dismissSupplierPrompt()
+                    }
+
+                if let movementPrompt, let item = selectedItems.first(where: { $0.id == movementPrompt.itemID }) {
+                    OrderItemMovementRouteSheet(
+                        establishments: store.referenceData.establishments,
+                        initialSourceEstablishmentID: item.sourceEstablishmentID,
+                        initialDestinationEstablishmentID: item.destinationEstablishmentID,
+                        onClose: { self.movementPrompt = nil },
+                        onConfirm: { sourceID, destinationID in
+                            applyComposerMovement(sourceID: sourceID, destinationID: destinationID)
+                        }
+                    )
+                    .padding(.horizontal, 12)
+                }
+
+                if supplierPrompt != nil {
+                    CRMSupplierSelectionSheet(
+                        query: $supplierQuery,
+                        results: supplierResults,
+                        isSearching: isSearchingSuppliers,
+                        onQueryChange: searchComposerSuppliers,
+                        onClose: { dismissSupplierPrompt() },
+                        onClear: {
+                            supplierQuery = ""
+                            searchComposerSuppliers("")
+                        },
+                        onSelectContact: { contact in
+                            applyComposerSupplier(contact.contactName)
+                        },
+                        onCreateContact: {
+                            applyComposerSupplier(supplierQuery)
+                        },
+                        onConfirm: {
+                            applyComposerSupplier(supplierQuery)
+                        },
+                        onSkip: {
+                            applyComposerSupplier(nil)
+                        }
+                    )
+                    .padding(.horizontal, 12)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+        }
     }
 
     func resolveEditingOrderItem(for item: HomeComposerItemDraft) -> HomeOrderItem? {

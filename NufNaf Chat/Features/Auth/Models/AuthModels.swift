@@ -49,6 +49,9 @@ struct AuthUser: Codable, Equatable {
     let userEstablishmentRoles: [EstablishmentPermission]?
     // Разрешённые разделы меню (ось A). nil = все операционные разделы.
     let userSections: [String]?
+    // Какие пуши присылать. nil или отсутствие ключа = включено.
+    // Без значения по умолчанию: Swift иначе не читает и не пишет это поле.
+    let userPushPreferences: [String: Bool]?
 
     enum CodingKeys: String, CodingKey {
         case userID = "user_id"
@@ -64,6 +67,7 @@ struct AuthUser: Codable, Equatable {
         case userCreatedAt = "user_created_at"
         case userEstablishmentRoles = "user_establishment_roles"
         case userSections = "user_sections"
+        case userPushPreferences = "user_push_preferences"
     }
 }
 

@@ -21,6 +21,12 @@ struct ProfileEditorView: View {
     @State private var address: String
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @State private var settingsErrorMessage: String?
+    @State private var preferences: [String: Bool]
+    @State private var selectedSection: ProfileSection = .profile
+    @State private var activeSection: ProfileSection?
+    @State private var pendingSection: ProfileSection?
+    @State private var preferenceSaveID = 0
 
     let user: AuthUser
     let store: HomeStore
@@ -37,28 +43,106 @@ struct ProfileEditorView: View {
         _profilePhoto = State(initialValue: user.userProfilePhoto ?? "")
         _age = State(initialValue: String(user.userAge))
         _address = State(initialValue: user.userAddress)
+        _preferences = State(initialValue: user.userPushPreferences ?? [:])
     }
+
+    fileprivate enum ProfileSection: String, Hashable, CaseIterable, Identifiable {
+        case profile = "Профиль"
+        case settings = "Настройки"
+
+        var id: String { rawValue }
+
+        var subtitle: String {
+            switch self {
+            case .profile:
+                return "Редактирование фото и основных данных пользователя"
+            case .settings:
+                return "Какие уведомления вам приходят"
+            }
+        }
+    }
+
+    private struct PushPreference: Identifiable {
+        let key: String
+        let title: String
+        let detail: String
+        var id: String { key }
+    }
+
+    /// То, что сейчас реально уходит в APNS. Накладная СДЭК — не отдельный пуш:
+    /// бот пишет комментарий в заказ, и он идёт как «комментарий».
+    private let pushPreferences: [PushPreference] = [
+        PushPreference(key: "order", title: "Новый заказ", detail: "Имя создал заказ №…"),
+        PushPreference(key: "order_comment", title: "Комментарий в заказе", detail: "Имя в заказе №…: текст. Сюда же накладная СДЭК"),
+        PushPreference(key: "chat_message", title: "Сообщение", detail: "Имя: текст сообщения"),
+        PushPreference(key: "order_items", title: "Состав заказа", detail: "Имя изменил заказ №…: добавлен или удалён товар"),
+        PushPreference(key: "mention", title: "Упоминание", detail: "Имя вас отметил в чате или в заказе"),
+        PushPreference(key: "inventory", title: "Инвентаризация", detail: "Имя создал инвентаризацию №…"),
+        PushPreference(key: "product_registration", title: "Приёмка", detail: "Имя создал приемку №…"),
+        PushPreference(key: "todo_assigned", title: "Задача", detail: "Имя назначил вас ответственным"),
+        PushPreference(key: "price_updated", title: "Прайс обновлён", detail: "Прайс прошёл все этапы обновления"),
+        PushPreference(key: "system", title: "Служебные", detail: "Сообщения от системы"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Профиль")
-                                .font(AppTheme.PageHeader.titleFont)
-                                .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 8) {
+                sectionPicker
 
-                            Text("Редактирование фото и основных данных пользователя")
-                                .font(AppTheme.PageHeader.subtitleFont)
-                                .foregroundStyle(AppTheme.mutedText)
-                        }
+                Text(selectedSection.subtitle)
+                    .font(AppTheme.PageHeader.subtitleFont)
+                    .foregroundStyle(AppTheme.mutedText)
+            }
+            .padding(.top, AppTheme.PageLayout.topPadding)
+            .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+            .padding(.bottom, 12)
 
-                        Spacer(minLength: 12)
+            GeometryReader { proxy in
+                ProfileSectionPager(
+                    selection: $selectedSection,
+                    activeSection: $activeSection,
+                    pendingSection: $pendingSection,
+                    pageWidth: proxy.size.width,
+                    profilePage: {
+                        profilePage
+                    },
+                    settingsPage: {
+                        settingsPage
                     }
+                )
+            }
 
-                    HStack(spacing: 18) {
-                        ZStack {
+            logoutBar
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: selectedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                await loadSelectedPhoto(from: newItem)
+            }
+        }
+        .onChange(of: selectedSection) { _, newValue in
+            pendingSection = newValue
+            if activeSection != newValue {
+                withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
+                    activeSection = newValue
+                }
+            }
+            if newValue != .profile {
+                isInputFocused = false
+            }
+        }
+        .onAppear {
+            activeSection = selectedSection
+            pendingSection = selectedSection
+        }
+    }
+
+    private var profilePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 18) {
+                    ZStack {
                             Circle()
                                 .fill(Color.white.opacity(0.10))
 
@@ -153,7 +237,7 @@ struct ProfileEditorView: View {
                     .buttonStyle(.plain)
                     .disabled(isSaving)
                 }
-                .padding(.top, AppTheme.PageLayout.topPadding)
+                .padding(.top, 4)
                 .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -163,42 +247,163 @@ struct ProfileEditorView: View {
             .onTapGesture {
                 isInputFocused = false
             }
-            Spacer(minLength: 0)
+    }
 
-            VStack(spacing: 0) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 1)
+    private var settingsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Уведомления")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.64))
 
-                Button {
-                    Task {
-                        await session.logout()
+                VStack(spacing: 0) {
+                    ForEach(Array(pushPreferences.enumerated()), id: \.element.id) { index, item in
+                        Toggle(isOn: preferenceBinding(item.key)) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                Text(item.detail)
+                                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                                    .foregroundStyle(AppTheme.mutedText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, 10)
+                        }
+                        .tint(Color(red: 0.09, green: 0.64, blue: 0.35))
+                        .padding(.horizontal, 14)
+
+                        if index < pushPreferences.count - 1 {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(height: 1)
+                                .padding(.leading, 14)
+                        }
                     }
-                } label: {
-                    HStack {
-                        Spacer()
-                        Text("Выйти из аккаунта")
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        Spacer()
-                    }
-                    .foregroundStyle(.white)
-                    .frame(height: 48)
-                    .background(Color.white.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .disabled(isSaving)
-                .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
-                .padding(.top, 12)
-                .padding(.bottom, AppTheme.PageLayout.bottomPadding)
+                .background(Color.white.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                if let settingsErrorMessage {
+                    Text(settingsErrorMessage)
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(AppTheme.dangerText)
+                }
             }
-            .background(Color.clear)
+            .padding(.top, 4)
+            .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            Task {
-                await loadSelectedPhoto(from: newItem)
+    }
+
+    private var logoutBar: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+
+            Button {
+                Task {
+                    await session.logout()
+                }
+            } label: {
+                HStack {
+                    Spacer()
+                    Text("Выйти из аккаунта")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    Spacer()
+                }
+                .foregroundStyle(.white)
+                .frame(height: 48)
+                .background(Color.white.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(isSaving)
+            .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+            .padding(.top, 12)
+            .padding(.bottom, AppTheme.PageLayout.bottomPadding)
+        }
+    }
+
+    private var sectionPicker: some View {
+        GeometryReader { proxy in
+            let controlWidth = max(proxy.size.width - 4, 0)
+            let knobWidth = controlWidth / 2
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: knobWidth)
+                    .padding(2)
+                    .offset(x: selectedSection == .profile ? 0 : knobWidth)
+                    .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.86), value: selectedSection)
+
+                HStack(spacing: 0) {
+                    sectionToggleButton(.profile)
+                    sectionToggleButton(.settings)
+                }
+            }
+        }
+        .frame(height: 32)
+    }
+
+    private func sectionToggleButton(_ section: ProfileSection) -> some View {
+        let isSelected = selectedSection == section
+
+        return Button {
+            selectedSection = section
+        } label: {
+            Text(section.rawValue)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .foregroundStyle(isSelected ? Color.black : Color.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func preferenceBinding(_ key: String) -> Binding<Bool> {
+        Binding(
+            get: { preferences[key] ?? true },
+            set: { enabled in
+                setPreference(key, enabled: enabled)
+            }
+        )
+    }
+
+    private func setPreference(_ key: String, enabled: Bool) {
+        let previous = preferences
+        preferences[key] = enabled
+        preferenceSaveID += 1
+        let saveID = preferenceSaveID
+        let snapshot = preferences
+
+        Task {
+            var request = HomeProfileUpdateRequest()
+            request.userPushPreferences = snapshot
+            do {
+                let updated = try await store.saveProfile(accessToken: session.currentAccessToken, request: request)
+                guard saveID == preferenceSaveID else { return }
+                preferences = updated.userPushPreferences ?? snapshot
+                settingsErrorMessage = nil
+                onUserUpdated(updated)
+            } catch let error as AuthServiceError {
+                guard saveID == preferenceSaveID else { return }
+                preferences = previous
+                settingsErrorMessage = resolveActionError(error)
+            } catch {
+                guard saveID == preferenceSaveID else { return }
+                preferences = previous
+                settingsErrorMessage = "Не удалось сохранить уведомления"
             }
         }
     }
@@ -366,5 +571,44 @@ struct ProfileEditorView: View {
         }
 
         return renderedImage.jpegData(compressionQuality: 0.82)
+    }
+}
+
+private struct ProfileSectionPager<ProfilePage: View, SettingsPage: View>: View {
+    @Binding var selection: ProfileEditorView.ProfileSection
+    @Binding var activeSection: ProfileEditorView.ProfileSection?
+    @Binding var pendingSection: ProfileEditorView.ProfileSection?
+    let pageWidth: CGFloat
+    @ViewBuilder let profilePage: () -> ProfilePage
+    @ViewBuilder let settingsPage: () -> SettingsPage
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                profilePage()
+                    .frame(width: pageWidth)
+                    .id(ProfileEditorView.ProfileSection.profile)
+
+                settingsPage()
+                    .frame(width: pageWidth)
+                    .id(ProfileEditorView.ProfileSection.settings)
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $activeSection)
+        .onScrollPhaseChange { _, newPhase in
+            guard newPhase == .idle,
+                  let pendingSection,
+                  pendingSection != selection else {
+                return
+            }
+            selection = pendingSection
+        }
+        .onChange(of: activeSection) { _, section in
+            guard let section else { return }
+            pendingSection = section
+        }
     }
 }

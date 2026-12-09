@@ -536,7 +536,8 @@ final class AppSession: ObservableObject {
                 userVerifiedUserID: nil,
                 userCreatedAt: nil,
                 userEstablishmentRoles: nil,
-                userSections: nil
+                userSections: nil,
+                userPushPreferences: nil
             )
             screenState = .awaitingApproval(inactiveUser)
         default:

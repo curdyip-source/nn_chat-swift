@@ -483,6 +483,7 @@ struct HomeProfileUpdateRequest: Encodable {
     var userProfilePhoto: String?
     var userAge: Int?
     var userAddress: String?
+    var userPushPreferences: [String: Bool]?
 
     enum CodingKeys: String, CodingKey {
         case userFirstName = "user_first_name"
@@ -490,6 +491,7 @@ struct HomeProfileUpdateRequest: Encodable {
         case userProfilePhoto = "user_profile_photo"
         case userAge = "user_age"
         case userAddress = "user_address"
+        case userPushPreferences = "user_push_preferences"
     }
 }
 
@@ -668,6 +670,11 @@ struct HomeComposerItemDraft: Identifiable, Hashable {
     var price: String
     var statusID: Int?
     var currencyID: Int?
+    /// Поставщик и маршрут позиции. В редактировании заказа копируются с позиции
+    /// и меняются вместе со статусом («Заказ поставщику» / «Перемещение»).
+    var supplier: String?
+    var sourceEstablishmentID: Int?
+    var destinationEstablishmentID: Int?
     /// Вес одной штуки, кг — только для приёмки (доставка делится по весу).
     var weight: String = ""
     /// ID уже существующей позиции заказа, из которой сделан этот черновик — только
@@ -727,6 +734,9 @@ struct HomeComposerItemDraft: Identifiable, Hashable {
         self.price = item.orderItemPrice
         self.statusID = item.orderItemStatusID
         self.currencyID = item.orderItemCurrencyID
+        self.supplier = item.orderItemSupplier
+        self.sourceEstablishmentID = item.orderItemSourceEstablishmentID
+        self.destinationEstablishmentID = item.orderItemDestinationEstablishmentID
         self.sourceOrderItemID = item.id
     }
 }

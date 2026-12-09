@@ -119,9 +119,9 @@ struct HomeOrder: Codable, Identifiable, Hashable {
         return max(0, days)
     }
 
-    /// «(10 д)» — короткая подпись счётчика дней.
+    /// «(10д)» — короткая подпись счётчика дней.
     var ageDayLabel: String? {
-        ageInDays.map { "(\($0) д)" }
+        ageInDays.map { "(\($0)д)" }
     }
 
     /// ФИО создателя заказа (Фамилия Имя), иначе логин. Для строки «Кем создана».

@@ -327,18 +327,8 @@ struct CRMOrderCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 6) {
-                        HStack(alignment: .top, spacing: 2) {
-                            Text("Заказ №\(order.id)")
-                                .font(.system(size: 18, weight: .bold, design: .rounded))
-                            // Дни с создания — надстрочно, чтобы не раздвигать шапку.
-                            // В «Выполнен» и «Отменен» число больше не растёт.
-                            if let age = order.ageDayLabel {
-                                Text(age)
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.secondary)
-                                    .offset(y: -3)
-                            }
-                        }
+                        Text("Заказ №\(order.id)")
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
 
                         // Бабл сообщений: как в чате — число всех сообщений, красный
                         // пока есть непрочитанные, иначе серый.
@@ -356,6 +346,15 @@ struct CRMOrderCardView: View {
                                 count: order.todos.count,
                                 color: order.openTodoCount > 0 ? CRMBadgeColors.todo : CRMBadgeColors.muted
                             )
+                        }
+
+                        // Дни с создания — надстрочно, после баблов сообщений и задач.
+                        // В «Выполнен» и «Отменен» число больше не растёт.
+                        if let age = order.ageDayLabel {
+                            Text(age)
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                                .offset(y: -7)
                         }
                     }
 
@@ -388,9 +387,8 @@ struct CRMOrderCardView: View {
                     }
                 }
 
-                Text(orderSubtitle)
+                orderSubtitleText
                     .font(.system(size: 13, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -409,9 +407,12 @@ struct CRMOrderCardView: View {
             if !pinnedComments.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(pinnedComments.enumerated()), id: \.offset) { _, text in
-                        Text(text)
+                        (Text("-> ")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundColor(.black)
+                        + Text(text)
                             .font(.system(size: 14, weight: .medium, design: .rounded))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.primary))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -495,14 +496,32 @@ struct CRMOrderCardView: View {
         .onTapGesture(perform: onOpen)
     }
 
-    private var orderSubtitle: String {
+    private var orderSubtitleText: Text {
         // Порядок: канал * склад * метод * клиент * способ связи.
-        [order.orderSalesChannel, order.orderEstablishmentName, methodTitle, order.orderCustomer, order.orderContactMethod]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: " * ")
+        // Чёрным только слова «Опт» и «Розница». Нет канала — вся строка серая,
+        // в том числе название точки.
+        let channel = trimmedSubtitlePart(order.orderSalesChannel)
+        let highlightedChannel = (channel == "Опт" || channel == "Розница") ? channel : nil
+        let grayParts = [
+            highlightedChannel == nil ? channel : nil,
+            trimmedSubtitlePart(order.orderEstablishmentName),
+            trimmedSubtitlePart(methodTitle),
+            trimmedSubtitlePart(order.orderCustomer),
+            trimmedSubtitlePart(order.orderContactMethod),
+        ].compactMap { $0 }
+
+        var line = Text(highlightedChannel ?? "").foregroundColor(.black)
+        for (index, part) in grayParts.enumerated() {
+            let prefix = (highlightedChannel != nil || index > 0) ? " * " : ""
+            line = line + Text(prefix + part).foregroundColor(.secondary)
+        }
+        return line
+    }
+
+    private func trimmedSubtitlePart(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private var methodTitle: String? {

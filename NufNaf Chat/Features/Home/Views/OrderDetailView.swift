@@ -489,10 +489,6 @@ struct OrderDetailView: View {
         store.referenceData.statuses.filter { $0.statusType == "order_products" }
     }
 
-    private func editingItemStatusIDs(for order: HomeOrder) -> [Int: Int?] {
-        Dictionary(uniqueKeysWithValues: order.items.map { ($0.id, $0.orderItemStatusID) })
-    }
-
     private func openHistory() {
         closeCommentAttachmentMenu()
         dismissCommentKeyboard()
@@ -535,7 +531,6 @@ struct OrderDetailView: View {
                 ComposerSheetView(
                     kind: .order,
                     editingOrder: order,
-                    editingItemStatusIDs: editingItemStatusIDs(for: order),
                     store: store,
                     onClose: {
                         isEditSheetPresented = false
@@ -945,7 +940,8 @@ struct OrderDetailView: View {
             userVerifiedUserID: nil,
             userCreatedAt: nil,
             userEstablishmentRoles: nil,
-            userSections: nil
+            userSections: nil,
+            userPushPreferences: nil
         )
     }
 
@@ -1503,7 +1499,7 @@ struct OrderDetailView: View {
         return trimmed.isEmpty ? "-" : trimmed
     }
 
-    /// «08.12.2026 00:29 (10 д)» — дата и тот же счётчик, что в шапке карточки, в одну строку.
+    /// «08.12.2026 00:29 (10д)» — дата и тот же счётчик, что в шапке карточки, в одну строку.
     private func createdAtValue(for order: HomeOrder) -> String {
         let date = formattedDate(order.orderCreatedAt)
         guard let age = order.ageDayLabel else { return date }
