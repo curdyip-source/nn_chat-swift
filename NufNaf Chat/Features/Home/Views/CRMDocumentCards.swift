@@ -327,8 +327,18 @@ struct CRMOrderCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 6) {
-                        Text("Заказ №\(order.id)")
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                        HStack(alignment: .top, spacing: 2) {
+                            Text("Заказ №\(order.id)")
+                                .font(.system(size: 18, weight: .bold, design: .rounded))
+                            // Дни с создания — надстрочно, чтобы не раздвигать шапку.
+                            // В «Выполнен» и «Отменен» число больше не растёт.
+                            if let age = order.ageDayLabel {
+                                Text(age)
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .offset(y: -3)
+                            }
+                        }
 
                         // Бабл сообщений: как в чате — число всех сообщений, красный
                         // пока есть непрочитанные, иначе серый.

@@ -1442,7 +1442,7 @@ struct OrderDetailView: View {
             rows.append(BusinessDocumentInfoRowModel(title: "Способ связи", value: contactMethod))
         }
         rows.append(BusinessDocumentInfoRowModel(title: "Оплата", value: paymentValue(for: order)))
-        rows.append(BusinessDocumentInfoRowModel(title: "Создана", value: formattedDate(order.orderCreatedAt)))
+        rows.append(BusinessDocumentInfoRowModel(title: "Создана", value: createdAtValue(for: order)))
         if let owner = order.orderOwnerDisplayName {
             rows.append(BusinessDocumentInfoRowModel(title: "Кем создана", value: owner))
         }
@@ -1501,6 +1501,13 @@ struct OrderDetailView: View {
     private func normalizedValue(_ value: String?) -> String {
         let trimmed = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "-" : trimmed
+    }
+
+    /// «08.12.2026 00:29 (10 д)» — дата и тот же счётчик, что в шапке карточки, в одну строку.
+    private func createdAtValue(for order: HomeOrder) -> String {
+        let date = formattedDate(order.orderCreatedAt)
+        guard let age = order.ageDayLabel else { return date }
+        return "\(date) \(age)"
     }
 
     private func formattedDate(_ rawValue: String?) -> String {

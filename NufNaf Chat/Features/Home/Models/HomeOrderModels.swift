@@ -20,6 +20,9 @@ struct HomeOrder: Codable, Identifiable, Hashable {
     let orderStatus: String?
     let orderStatusColor: String?
     let orderCreatedAt: String?
+    /// Момент перехода в «Выполнен» или «Отменен». Пока заказ в работе — nil,
+    /// и счётчик дней считается до сегодня. Между этими статусами дата не сдвигается.
+    let orderClosedAt: String?
     let orderOwnerUserLogin: String?
     let orderOwnerFirstName: String?
     let orderOwnerSecondName: String?
@@ -53,6 +56,7 @@ struct HomeOrder: Codable, Identifiable, Hashable {
         case orderStatus = "order_status"
         case orderStatusColor = "order_status_color"
         case orderCreatedAt = "order_created_at"
+        case orderClosedAt = "order_closed_at"
         case orderOwnerUserLogin = "order_owner_user_login"
         case orderOwnerFirstName = "order_owner_first_name"
         case orderOwnerSecondName = "order_owner_second_name"
@@ -94,6 +98,30 @@ struct HomeOrder: Codable, Identifiable, Hashable {
         if !fullName.isEmpty { return fullName }
         if let login = orderPaidByUserLogin, !login.isEmpty { return login }
         return nil
+    }
+
+    /// Календарные дни с даты создания. В «Выполнен» и «Отменен» отсчёт
+    /// останавливается на order_closed_at и дальше не растёт.
+    var ageInDays: Int? {
+        guard let created = HomeMessageDateParser.parse(orderCreatedAt) else { return nil }
+        let end: Date
+        if orderStatus == "Выполнен" || orderStatus == "Отменен" {
+            end = HomeMessageDateParser.parse(orderClosedAt) ?? Date()
+        } else {
+            end = Date()
+        }
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: created),
+            to: calendar.startOfDay(for: end)
+        ).day ?? 0
+        return max(0, days)
+    }
+
+    /// «(10 д)» — короткая подпись счётчика дней.
+    var ageDayLabel: String? {
+        ageInDays.map { "(\($0) д)" }
     }
 
     /// ФИО создателя заказа (Фамилия Имя), иначе логин. Для строки «Кем создана».
