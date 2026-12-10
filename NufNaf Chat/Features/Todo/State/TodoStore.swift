@@ -38,10 +38,10 @@ final class TodoStore: ObservableObject {
         await load(accessToken: accessToken)
     }
 
-    /// Перечитать доску, если она уже была загружена: задачу могли завести в другом
-    /// месте приложения (например, в карточке заказа).
+    /// Перечитать доску: задачу могли завести в карточке заказа, или первая
+    /// загрузка при запуске не прошла, потому что связи ещё не было. Повтор
+    /// нужен и в этом случае, иначе экран так и останется пустым.
     func refreshIfLoaded(accessToken: String?) async {
-        guard hasLoadedOnce else { return }
         await load(accessToken: accessToken)
     }
 
