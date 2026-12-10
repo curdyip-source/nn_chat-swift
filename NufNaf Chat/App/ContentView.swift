@@ -12,6 +12,10 @@ struct ContentView: View {
     @EnvironmentObject private var alertCenter: AppAlertCenter
     @EnvironmentObject private var versionGate: AppVersionGate
     @EnvironmentObject private var systemMessageCenter: SystemMessageCenter
+    /// Один магазин на сохранение профиля. Не создаём новый при каждом открытии.
+    @StateObject private var profileStore = HomeStore()
+    /// Экран профиля собирается после первого кадра главного экрана и остаётся в памяти.
+    @State private var isProfileWarmed = false
 
     var body: some View {
         ZStack {
@@ -50,19 +54,31 @@ struct ContentView: View {
                     HomeView(user: user)
                 }
 
-                if session.isProfileOpen {
+                if isProfileWarmed || session.isProfileOpen {
                     PageTemplate {
-                        ProfileEditorView(user: session.currentUser ?? user, store: HomeStore()) {
+                        ProfileEditorView(user: session.currentUser ?? user, store: profileStore) {
                             session.closeProfile()
                         } onUserUpdated: { updatedUser in
                             session.updateAuthenticatedUser(updatedUser)
                         }
                     }
-                    .transition(.opacity)
-                    .zIndex(20)
+                    .opacity(session.isProfileOpen ? 1 : 0)
+                    .allowsHitTesting(session.isProfileOpen)
+                    .accessibilityHidden(!session.isProfileOpen)
+                    .zIndex(session.isProfileOpen ? 20 : 0)
+                    .animation(.easeInOut(duration: 0.18), value: session.isProfileOpen)
                 }
             }
-            .animation(.easeInOut(duration: 0.18), value: session.isProfileOpen)
+            .task(id: user.userID) {
+                ProfilePhotoCache.shared.prefetch(user.userProfilePhoto)
+                guard !isProfileWarmed else { return }
+                // Сначала рисуется чат, следующим кадром прогревается профиль.
+                await Task.yield()
+                isProfileWarmed = true
+            }
+            .onChange(of: session.currentUser?.userProfilePhoto) { _, photo in
+                ProfilePhotoCache.shared.prefetch(photo)
+            }
         case let .awaitingApproval(user):
             PageTemplate {
                 InactiveAccountView(user: user) {

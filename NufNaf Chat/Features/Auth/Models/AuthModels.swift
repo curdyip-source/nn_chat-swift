@@ -52,6 +52,8 @@ struct AuthUser: Codable, Equatable {
     // Какие пуши присылать. nil или отсутствие ключа = включено.
     // Без значения по умолчанию: Swift иначе не читает и не пишет это поле.
     let userPushPreferences: [String: Bool]?
+    // Какие экраны и разделы СРМ оставить в меню. Та же семантика, что у пушей.
+    let userScreenPreferences: [String: Bool]?
 
     enum CodingKeys: String, CodingKey {
         case userID = "user_id"
@@ -68,6 +70,7 @@ struct AuthUser: Codable, Equatable {
         case userEstablishmentRoles = "user_establishment_roles"
         case userSections = "user_sections"
         case userPushPreferences = "user_push_preferences"
+        case userScreenPreferences = "user_screen_preferences"
     }
 }
 

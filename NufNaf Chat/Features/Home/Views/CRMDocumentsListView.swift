@@ -53,7 +53,14 @@ struct CRMDocumentsListView: View {
     @State private var supplierQuery = ""
     @State private var supplierResults: [HomeContact] = []
     @State private var isSearchingSuppliers = false
-    @FocusState private var isSearchFieldFocused: Bool
+    @State private var isWordSearchOpen = false
+    @State private var wordQuery = ""
+    @State private var wordMatches: [CRMWordMatch] = []
+    @State private var wordMatchIndex = 0
+    @State private var wordScrollToken = 0
+    /// Заказы, чья карточка уже построена: к слову внутри можно прокрутить сразу.
+    @State private var loadedOrderIDs: Set<Int> = []
+    @FocusState private var searchFocus: CRMListSearchFocus?
 
     var body: some View {
         ZStack {
@@ -251,6 +258,18 @@ struct CRMDocumentsListView: View {
         .animation(.spring(response: 0.26, dampingFraction: 0.88), value: productSplit?.id)
         .onChange(of: selectedSection) { _, section in
             if section != .products { productSplit = nil }
+            if section == .finance {
+                closeWordSearch()
+            } else if isWordSearchOpen {
+                rebuildWordMatches(scrollToFirst: true)
+            }
+        }
+        .onChange(of: wordQuery) { _, _ in
+            rebuildWordMatches(scrollToFirst: true)
+        }
+        .onChange(of: messages) { _, _ in
+            guard isWordSearchOpen else { return }
+            rebuildWordMatches(scrollToFirst: false)
         }
         .alert(item: $shipmentCompletionConfirmation) { confirmation in
             Alert(
@@ -284,9 +303,15 @@ struct CRMDocumentsListView: View {
 
     private var crmSearchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.78))
+            Button(action: openWordSearch) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isWordSearchOpen ? Color.white : Color.white.opacity(0.78))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Поиск по словам")
 
             TextField(
                 "",
@@ -298,14 +323,14 @@ struct CRMDocumentsListView: View {
                 .font(.system(size: 13, weight: .medium, design: .rounded))
                 .foregroundStyle(Color.white)
                 .submitLabel(.search)
-                .focused($isSearchFieldFocused)
-                .onSubmit { isSearchFieldFocused = false }
+                .focused($searchFocus, equals: .list)
+                .onSubmit { searchFocus = nil }
 
             if !session.crmSearchQuery.isEmpty {
                 Button {
                     // Крестик: чистим текст и заодно убираем клавиатуру.
                     session.crmSearchQuery = ""
-                    isSearchFieldFocused = false
+                    searchFocus = nil
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
@@ -488,12 +513,112 @@ struct CRMDocumentsListView: View {
         "\(kind):\(id)"
     }
 
+    private var wordFindContext: CRMWordFindContext {
+        guard isWordSearchOpen, wordMatches.indices.contains(wordMatchIndex) else {
+            return CRMWordFindContext(query: isWordSearchOpen ? wordQuery : "")
+        }
+        let match = wordMatches[wordMatchIndex]
+        return CRMWordFindContext(
+            query: wordQuery,
+            activeMarkID: match.markID,
+            activeOccurrence: match.occurrence
+        )
+    }
+
+    private var wordSearchBar: some View {
+        HStack(spacing: 2) {
+            TextField(
+                "",
+                text: $wordQuery,
+                prompt: Text("Поиск по словам").foregroundStyle(Color.white.opacity(0.82))
+            )
+            .textFieldStyle(.plain)
+            .padding(.leading, 4)
+            .font(.system(size: 13, weight: .medium, design: .rounded))
+            .foregroundStyle(Color.white)
+            .tint(Color.white)
+            .submitLabel(.search)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($searchFocus, equals: .words)
+            .onSubmit { stepWordMatch(1) }
+
+            if !wordQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(wordMatches.isEmpty ? "0" : "\(wordMatchIndex + 1)/\(wordMatches.count)")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(wordMatches.isEmpty ? 0.4 : 0.72))
+                    .monospacedDigit()
+                    .padding(.trailing, 2)
+            }
+
+            wordStepButton(systemName: "chevron.up", label: "Предыдущее", enabled: !wordMatches.isEmpty) {
+                stepWordMatch(-1)
+            }
+            wordStepButton(systemName: "chevron.down", label: "Следующее", enabled: !wordMatches.isEmpty) {
+                stepWordMatch(1)
+            }
+            Button(action: closeWordSearch) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Закрыть поиск по словам")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: 36)
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.82), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+    }
+
+    private func wordStepButton(systemName: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(enabled ? 0.92 : 0.28))
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
+
     private var crmDocumentList: some View {
         VStack(spacing: 6) {
             crmSearchField
                 .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
                 .padding(.top, 8)
 
+            ZStack(alignment: .top) {
+                crmScrollList
+                if isWordSearchOpen {
+                    wordSearchBar
+                        .padding(.horizontal, AppTheme.PageLayout.horizontalPadding)
+                        .padding(.top, 2)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(2)
+                }
+            }
+        }
+        .environment(\.crmWordFind, wordFindContext)
+        .onChange(of: session.chatFilterState.displayMode) { _, newMode in
+            if newMode != .crm {
+                searchFocus = nil
+                closeWordSearch()
+            }
+        }
+    }
+
+    private var crmScrollList: some View {
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if isLoadingHistory {
@@ -540,10 +665,11 @@ struct CRMDocumentsListView: View {
             // клавиатуры, а не упиралось в неё.
             .contentMargins(.bottom, 16, for: .scrollContent)
             .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { isSearchFieldFocused = false })
-        }
-        .onChange(of: session.chatFilterState.displayMode) { _, newMode in
-            if newMode != .crm { isSearchFieldFocused = false }
+            .simultaneousGesture(TapGesture().onEnded { searchFocus = nil })
+            .onChange(of: wordScrollToken) { _, _ in
+                guard wordMatches.indices.contains(wordMatchIndex) else { return }
+                revealWordMatch(wordMatches[wordMatchIndex], proxy: proxy)
+            }
         }
     }
 
@@ -567,7 +693,7 @@ struct CRMDocumentsListView: View {
                     },
                     onLongPress: {
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        isSearchFieldFocused = false
+                        searchFocus = nil
                         productSplit = entry
                     }
                 )
@@ -576,6 +702,9 @@ struct CRMDocumentsListView: View {
         } else {
             ForEach(displayedOrders) { order in
                 orderCardView(for: order)
+                    .id(CRMWordFind.cardID(order.id))
+                    .onAppear { loadedOrderIDs.insert(order.id) }
+                    .onDisappear { loadedOrderIDs.remove(order.id) }
             }
         }
     }
@@ -726,4 +855,92 @@ struct CRMDocumentsListView: View {
             isSearchingSuppliers = false
         }
     }
+
+    private func openWordSearch() {
+        if !isWordSearchOpen {
+            withAnimation(.easeOut(duration: 0.18)) {
+                isWordSearchOpen = true
+            }
+        }
+        // Поле появляется в этом же кадре, фокус ставим следом.
+        DispatchQueue.main.async {
+            searchFocus = .words
+        }
+    }
+
+    private func closeWordSearch() {
+        guard isWordSearchOpen else { return }
+        searchFocus = nil
+        wordMatchIndex = 0
+        wordMatches = []
+        withAnimation(.easeOut(duration: 0.18)) {
+            isWordSearchOpen = false
+        }
+        wordQuery = ""
+    }
+
+    private func stepWordMatch(_ delta: Int) {
+        guard !wordMatches.isEmpty else { return }
+        let count = wordMatches.count
+        wordMatchIndex = (wordMatchIndex + delta % count + count) % count
+        wordScrollToken += 1
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func rebuildWordMatches(scrollToFirst: Bool) {
+        guard isWordSearchOpen else {
+            wordMatches = []
+            wordMatchIndex = 0
+            return
+        }
+        let built = CRMWordFind.matches(
+            section: selectedSection,
+            orders: displayedOrders,
+            products: productEntries,
+            methods: referenceData.orderMethods,
+            itemStatuses: orderItemStatuses,
+            currency: currencyTitle(for:),
+            query: wordQuery
+        )
+        wordMatches = built
+        guard !built.isEmpty else {
+            wordMatchIndex = 0
+            return
+        }
+        if scrollToFirst || wordMatchIndex >= built.count {
+            wordMatchIndex = min(wordMatchIndex, built.count - 1)
+            if scrollToFirst {
+                wordMatchIndex = 0
+            }
+            wordScrollToken += 1
+        }
+    }
+
+    private func revealWordMatch(_ match: CRMWordMatch, proxy: ScrollViewProxy) {
+        if let rowID = match.productRowID {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(rowID, anchor: .center)
+            }
+            return
+        }
+        guard let orderID = match.orderID else { return }
+        let scrollToWord = {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(match.markID, anchor: .center)
+            }
+        }
+        if loadedOrderIDs.contains(orderID) {
+            scrollToWord()
+            return
+        }
+        proxy.scrollTo(CRMWordFind.cardID(orderID), anchor: .top)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            scrollToWord()
+        }
+    }
+}
+
+private enum CRMListSearchFocus: Hashable {
+    case list
+    case words
 }

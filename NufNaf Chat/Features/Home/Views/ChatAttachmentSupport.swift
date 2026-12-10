@@ -199,7 +199,22 @@ struct FileAttachmentPicker: UIViewControllerRepresentable {
     }
 }
 
-struct LocalFileQuickLookPreview: UIViewControllerRepresentable {
+struct LocalFileQuickLookPreview: View {
+    let fileURL: URL
+    let onDismiss: () -> Void
+
+    var body: some View {
+        LocalFileQuickLookController(fileURL: fileURL)
+            .ignoresSafeArea()
+            .overlay(alignment: .topTrailing) {
+                AttachmentViewerCloseButton(action: onDismiss)
+                    .padding(.top, 16)
+                    .padding(.trailing, 16)
+            }
+    }
+}
+
+private struct LocalFileQuickLookController: UIViewControllerRepresentable {
     let fileURL: URL
 
     func makeUIViewController(context: Context) -> QLPreviewController {
@@ -228,6 +243,22 @@ struct LocalFileQuickLookPreview: UIViewControllerRepresentable {
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
             fileURL as NSURL
         }
+    }
+}
+
+struct AttachmentViewerCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Color.white.opacity(0.14), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Закрыть")
     }
 }
 
@@ -276,16 +307,9 @@ struct PhotoAttachmentViewer: View {
                     .simultaneousGesture(doubleTapGesture)
                 }
 
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.white.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 16)
-                .padding(.trailing, 16)
+                AttachmentViewerCloseButton(action: onDismiss)
+                    .padding(.top, 16)
+                    .padding(.trailing, 16)
             }
         }
         .statusBarHidden(true)

@@ -95,14 +95,20 @@ private struct DerivedMessagesTrigger: ViewModifier {
     let revision: Int
     let filter: HomeChatFilterState
     let search: String
+    let screenAccess: String
     let rebuild: () -> Void
+    let gateScreens: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onAppear(perform: rebuild)
+            .onAppear {
+                rebuild()
+                gateScreens()
+            }
             .onChange(of: revision) { _, _ in rebuild() }
             .onChange(of: filter) { _, _ in rebuild() }
             .onChange(of: search) { _, _ in rebuild() }
+            .onChange(of: screenAccess) { _, _ in gateScreens() }
     }
 }
 
@@ -149,6 +155,16 @@ struct HomeView: View {
     // раздували выражение тела так, что компилятор переставал его тайпчекать.
     private var sessionTaskID: String {
         "\(user.userID)-\(session.currentAccessToken ?? "no-token")"
+    }
+
+    /// Смена прав или личного меню. Строка, а не словари: иначе тело HomeView не тайпчекается.
+    private var screenAccessSignature: String {
+        let sections = session.currentUser?.userSections?.sorted().joined(separator: ",") ?? "*"
+        let screens = session.currentUser?.userScreenPreferences?
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key):\($0.value ? 1 : 0)" }
+            .joined(separator: ",") ?? "*"
+        return "\(sections)#\(screens)"
     }
 
     private var chatStreamTaskID: String {
@@ -226,7 +242,9 @@ struct HomeView: View {
                         revision: store.messagesRevision,
                         filter: session.chatFilterState,
                         search: session.crmSearchQuery,
-                        rebuild: rebuildDerivedMessages
+                        screenAccess: screenAccessSignature,
+                        rebuild: rebuildDerivedMessages,
+                        gateScreens: gateInaccessibleMode
                     ))
                     .blur(radius: messageActionsTarget != nil ? 18 : 0)
                     .scaleEffect(messageActionsTarget != nil ? 0.985 : 1)
@@ -415,7 +433,9 @@ struct HomeView: View {
             )
         }
         .sheet(item: $localFilePreview) { preview in
-            LocalFileQuickLookPreview(fileURL: preview.url)
+            LocalFileQuickLookPreview(fileURL: preview.url) {
+                localFilePreview = nil
+            }
         }
         .fullScreenCover(item: $activePhotoAttachment) { attachment in
             PhotoAttachmentViewer(mediaURL: attachment.mediaURL) {
@@ -510,10 +530,10 @@ struct HomeView: View {
                 // свайпа, а не после оседания страницы.
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             },
-            showChat: showChatPage,
-            showCrm: hasCrmAccess,
-            showPrice: hasPriceAccess,
-            showTodo: hasTodoAccess,
+            showChat: session.isDisplayModeVisible(.chat),
+            showCrm: session.isDisplayModeVisible(.crm),
+            showPrice: session.isDisplayModeVisible(.price),
+            showTodo: session.isDisplayModeVisible(.todo),
             isPagingDisabled: isTodoSectionBarScrolling,
             chatPage: {
                 contentView(for: .chat)
@@ -554,69 +574,24 @@ struct HomeView: View {
         }
     }
 
-    // Режим «Прайс» доступен, если пользователь админ, разделы не заданы (null = все),
-    // либо в разделах есть 'price'.
-    private var hasPriceAccess: Bool { session.hasSectionAccess("price") }
-
-    // Режим «СРМ» доступен: админ, разделы не заданы (null = все), либо есть 'crm'.
+    // Режим «СРМ» доступен по правам: админ, разделы не заданы (null = все), либо есть 'crm'.
+    // Личное скрытие экрана сюда не входит: карточку заказа из чата открыть всё ещё можно.
     private var hasCrmAccess: Bool { session.hasSectionAccess("crm") }
 
-    // Доступные вкладки СРМ (Все заказы / Товары / Отгрузки) по правам.
-    // Админ и null-разделы → все. Если ни один app-ключ не задан в разделах — считаем,
-    // что подразделы не сконфигурированы, и показываем все вкладки (обратная совместимость:
-    // старым пользователям без app_* ключей не режем СРМ). Иначе — строго по ключам.
-    // «Финансы» в это правило обратной совместимости не входят: там деньги, и сервер
-    // проверяет app_finance сам — вкладку видно только админу, при null-разделах или
-    // при явно выданном app_finance.
+    // Вкладки СРМ с учётом прав и личного меню. Список всегда конкретный, не пустой:
+    // пустой allowedSections в списке значит «показать все».
     private var allowedCrmSections: [CRMSection] {
-        guard let user = session.currentUser else { return CRMSection.allCases }
-        if user.userAdmin { return CRMSection.allCases }
-        guard let sections = user.userSections else { return CRMSection.allCases }
-        let baseSections = CRMSection.allCases.filter { $0 != .finance }
-        let configured = baseSections.contains { sections.contains($0.sectionKey) }
-        var allowed = configured ? baseSections.filter { sections.contains($0.sectionKey) } : baseSections
-        if sections.contains(CRMSection.finance.sectionKey) {
-            allowed.append(.finance)
-        }
-        // Порядок вкладок — как в CRMSection.allCases (Финансы вторые).
-        return CRMSection.allCases.filter { allowed.contains($0) }
+        session.visibleCRMSections()
     }
 
-    // Режим «Задачи» (тудулист) доступен: админ, разделы не заданы (null = все),
-    // либо есть 'todo'.
+    // Режим «Задачи» доступен по правам. Бейдж в СРМ от этого, а не от личного скрытия экрана.
     private var hasTodoAccess: Bool { session.hasSectionAccess("todo") }
 
-    // Режим «Чат» доступен: админ, разделы не заданы (null = все), либо есть 'chat'.
-    private var hasChatAccess: Bool { session.hasSectionAccess("chat") }
-
-    // Показывать страницу чата: если раздел выдан — да; сейф-нет — если не выдано ничего
-    // (ни СРМ, ни Прайс), всё равно показываем чат, чтобы приложение не осталось пустым.
-    private var showChatPage: Bool {
-        hasChatAccess || (!hasCrmAccess && !hasPriceAccess && !hasTodoAccess)
-    }
-
-    // Первый доступный режим — куда «падать», если текущий стал недоступен.
-    private var firstAvailableMode: HomeDisplayMode {
-        if showChatPage { return .chat }
-        if hasCrmAccess { return .crm }
-        if hasPriceAccess { return .price }
-        if hasTodoAccess { return .todo }
-        return .chat
-    }
-
-    /// Если текущий выбранный режим недоступен по правам — перейти на первый доступный.
-    /// Зовём при загрузке/смене пользователя и после реалтайм-обновления прав.
+    /// Если текущий экран выключен правами или личной настройкой — перейти на первый видимый.
+    /// Профиль не закрываем: переключатель живёт внутри него.
     private func gateInaccessibleMode() {
-        let accessible: Bool
-        switch currentDisplayMode {
-        case .chat: accessible = showChatPage
-        case .crm: accessible = hasCrmAccess
-        case .price: accessible = hasPriceAccess
-        case .todo: accessible = hasTodoAccess
-        }
-        if !accessible {
-            session.setHomeDisplayMode(firstAvailableMode)
-        }
+        guard !session.isDisplayModeVisible(currentDisplayMode) else { return }
+        session.setHomeDisplayMode(session.visibleDisplayModes().first ?? .chat, dismissProfile: false)
     }
 
     private var chatContent: some View {
@@ -1215,7 +1190,7 @@ struct HomeView: View {
             session.closeChatFilterPanel()
             session.closeDocument()
             previewOrder = nil
-            if session.chatFilterState.displayMode != .chat {
+            if session.isDisplayModeVisible(.chat), session.chatFilterState.displayMode != .chat {
                 session.setHomeDisplayMode(.chat)
             }
             scrollToMessageID = id

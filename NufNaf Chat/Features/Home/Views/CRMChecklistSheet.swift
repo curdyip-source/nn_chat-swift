@@ -404,7 +404,7 @@ struct CRMChecklistSheet: View {
 
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.item.orderItemName)
+                Text("\(entry.item.orderItemQuantity) шт. \(entry.item.orderItemName)")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.primary)
                 Text("Заказ №\(entry.order.id) * \(entry.order.orderCustomer)")

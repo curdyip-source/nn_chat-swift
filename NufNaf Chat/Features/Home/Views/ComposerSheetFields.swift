@@ -545,7 +545,8 @@ extension ComposerSheetView {
             userCreatedAt: nil,
             userEstablishmentRoles: nil,
             userSections: nil,
-            userPushPreferences: nil
+            userPushPreferences: nil,
+            userScreenPreferences: nil
         )
     }
 

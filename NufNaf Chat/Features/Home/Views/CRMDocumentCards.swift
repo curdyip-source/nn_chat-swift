@@ -99,6 +99,7 @@ struct CRMOrderProductRow: View {
     @State private var syncedNoteText: String
     @State private var suppressOpen = false
     @FocusState private var isNoteFocused: Bool
+    @Environment(\.crmWordFind) private var wordFind
 
     init(
         entry: CRMOrderProductEntry,
@@ -128,9 +129,13 @@ struct CRMOrderProductRow: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 12) {
-                    Text(entry.item.orderItemName)
+                    CRMWordFind.marked(
+                        entry.item.orderItemName,
+                        markID: CRMWordFind.productNameID(entry.id),
+                        context: wordFind,
+                        base: .primary
+                    )
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     VStack(alignment: .trailing, spacing: 4) {
@@ -145,9 +150,13 @@ struct CRMOrderProductRow: View {
                         )
 
                         if let statusSecondaryLine {
-                            Text(statusSecondaryLine)
+                            CRMWordFind.marked(
+                                statusSecondaryLine,
+                                markID: CRMWordFind.productStatusID(entry.id),
+                                context: wordFind,
+                                base: .secondary
+                            )
                                 .font(.system(size: 11, weight: .medium, design: .rounded))
-                                .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 120, alignment: .trailing)
                         }
@@ -156,9 +165,11 @@ struct CRMOrderProductRow: View {
 
                 // Подпись заказа — отдельной строкой на всю ширину, чтобы цену не
                 // ужимал блок статуса справа (иначе она обрезалась «Це…»).
-                Text("Заказ №\(entry.order.id) * \(salesChannelSegment)\(orderEstablishmentTitle) * \(Text("\(entry.item.orderItemQuantity) шт.").fontWeight(.bold).foregroundColor(.primary)) * \(AppAmount.grouped(entry.item.orderItemPrice))\(currencyTitleProvider(entry.item.orderItemCurrencyID))")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
+                CRMWordFind.productMetaText(
+                    entry: entry,
+                    currency: currencyTitleProvider(entry.item.orderItemCurrencyID),
+                    context: wordFind
+                )
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -193,7 +204,7 @@ struct CRMOrderProductRow: View {
                 .submitLabel(.done)
                 .padding(.horizontal, 12)
                 .frame(height: 25)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(noteFieldFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 // Save only when the user finishes editing (Done) or leaves the field — never on every
                 // keystroke. A per-keystroke save reloads the list, recreates this row and drops focus,
                 // which closes the keyboard mid-word.
@@ -220,40 +231,22 @@ struct CRMOrderProductRow: View {
     }
 
     private var itemStatusTitle: String {
-        if let title = entry.item.orderItemStatus, !title.isEmpty {
-            return title
-        }
-        return itemStatuses.first(where: { $0.id == entry.item.orderItemStatusID })?.statusStatus ?? "Статус"
-    }
-
-    private var orderEstablishmentTitle: String {
-        let trimmedTitle = entry.order.orderEstablishmentName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedTitle, !trimmedTitle.isEmpty {
-            return trimmedTitle
-        }
-        return "Без точки"
-    }
-
-    // «Канал * » для подписи Отгрузок; пусто, если канал не задан.
-    private var salesChannelSegment: String {
-        let trimmed = entry.order.orderSalesChannel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let trimmed, !trimmed.isEmpty else { return "" }
-        return "\(trimmed) * "
+        CRMWordFind.itemStatusTitle(entry.item, statuses: itemStatuses)
     }
 
     private var statusSecondaryLine: String? {
-        if let supplier = entry.item.orderItemSupplier?.trimmingCharacters(in: .whitespacesAndNewlines), !supplier.isEmpty {
-            return supplier
-        }
+        CRMWordFind.productStatusLine(item: entry.item, statuses: itemStatuses)
+    }
 
-        let sourceName = entry.item.orderItemSourceEstablishmentName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let destinationName = entry.item.orderItemDestinationEstablishmentName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let sourceName, !sourceName.isEmpty,
-              let destinationName, !destinationName.isEmpty,
-              itemStatusTitle == "Перемещение" else {
-            return nil
+    /// Заметка не рисуется по кускам: если в ней есть слово, желтеет всё поле.
+    private var noteFieldFill: Color {
+        guard wordFind.isSearching, CRMWordFind.contains(noteText, query: wordFind.query) else {
+            return Color(uiColor: .tertiarySystemFill)
         }
-        return "\(sourceName) -> \(destinationName)"
+        if wordFind.activeMarkID == CRMWordFind.productNoteID(entry.id) {
+            return CRMWordFind.currentMark
+        }
+        return CRMWordFind.mark
     }
 
     private func saveNoteIfNeeded() {
@@ -320,6 +313,8 @@ struct CRMOrderCardView: View {
     let onCompleteOrder: () -> Void
     let onTogglePayment: () -> Void
 
+    @Environment(\.crmWordFind) private var wordFind
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Подзаголовок вынесен под всю строку шапки: иначе бабл статуса
@@ -327,8 +322,14 @@ struct CRMOrderCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 6) {
-                        Text("Заказ №\(order.id)")
+                        CRMWordFind.marked(
+                            "Заказ №\(order.id)",
+                            markID: CRMWordFind.titleID(order.id),
+                            context: wordFind,
+                            base: .primary
+                        )
                             .font(.system(size: 18, weight: .bold, design: .rounded))
+                            .id(CRMWordFind.titleID(order.id))
 
                         // Бабл сообщений: как в чате — число всех сообщений, красный
                         // пока есть непрочитанные, иначе серый.
@@ -390,12 +391,18 @@ struct CRMOrderCardView: View {
                 orderSubtitleText
                     .font(.system(size: 13, weight: .medium, design: .rounded))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(CRMWordFind.subtitleID(order.id))
             }
 
             if !normalizedComment.isEmpty {
-                Text(normalizedComment)
+                CRMWordFind.marked(
+                    normalizedComment,
+                    markID: CRMWordFind.commentID(order.id),
+                    context: wordFind,
+                    base: .primary
+                )
                     .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(.primary)
+                    .id(CRMWordFind.commentID(order.id))
             }
 
             Rectangle()
@@ -406,14 +413,20 @@ struct CRMOrderCardView: View {
             // товарами. Только текст: автор и вложения в карточке не нужны.
             if !pinnedComments.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(pinnedComments.enumerated()), id: \.offset) { _, text in
-                        (Text("-> ")
+                    ForEach(Array(pinnedComments.enumerated()), id: \.offset) { index, text in
+                        let arrow = Text("-> ")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .foregroundColor(.black)
-                        + Text(text)
-                            .font(.system(size: 14, weight: .medium, design: .rounded))
-                            .foregroundStyle(.primary))
+                        let message = CRMWordFind.marked(
+                            text,
+                            markID: CRMWordFind.pinID(order.id, index),
+                            context: wordFind,
+                            base: .primary
+                        )
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        Text("\(arrow)\(message)")
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(CRMWordFind.pinID(order.id, index))
                     }
                 }
 
@@ -457,13 +470,24 @@ struct CRMOrderCardView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(item.orderItemName)
+                                CRMWordFind.marked(
+                                    item.orderItemName,
+                                    markID: CRMWordFind.itemNameID(order.id, item.id),
+                                    context: wordFind,
+                                    base: .primary
+                                )
                                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(CRMWordFind.itemNameID(order.id, item.id))
 
-                                Text("\(Text("\(item.orderItemQuantity) шт.").fontWeight(.bold).foregroundColor(.primary)) * \(AppAmount.grouped(item.orderItemPrice))\(currencyTitleProvider(item.orderItemCurrencyID))")
-                                    .font(.system(size: 13, weight: .medium, design: .rounded))
-                                    .foregroundStyle(.secondary)
+                                CRMWordFind.itemPriceText(
+                                    item: item,
+                                    currency: currencyTitleProvider(item.orderItemCurrencyID),
+                                    markID: CRMWordFind.itemPriceID(order.id, item.id),
+                                    context: wordFind
+                                )
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(CRMWordFind.itemPriceID(order.id, item.id))
                             }
                         }
                     }
@@ -475,9 +499,14 @@ struct CRMOrderCardView: View {
 
                 // Итог и оплата — на пункт крупнее остальной мелочи в карточке:
                 // это то, ради чего строку и просматривают.
-                Text(orderTotalLine)
+                CRMWordFind.marked(
+                    orderTotalLine,
+                    markID: CRMWordFind.totalID(order.id),
+                    context: wordFind,
+                    base: .primary
+                )
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(.primary)
+                    .id(CRMWordFind.totalID(order.id))
 
                 CRMOrderPaymentButton(
                     isPaid: order.isPaid,
@@ -500,37 +529,7 @@ struct CRMOrderCardView: View {
         // Порядок: канал * склад * метод * клиент * способ связи.
         // Чёрным только слова «Опт» и «Розница». Нет канала — вся строка серая,
         // в том числе название точки.
-        let channel = trimmedSubtitlePart(order.orderSalesChannel)
-        let highlightedChannel = (channel == "Опт" || channel == "Розница") ? channel : nil
-        let grayParts = [
-            highlightedChannel == nil ? channel : nil,
-            trimmedSubtitlePart(order.orderEstablishmentName),
-            trimmedSubtitlePart(methodTitle),
-            trimmedSubtitlePart(order.orderCustomer),
-            trimmedSubtitlePart(order.orderContactMethod),
-        ].compactMap { $0 }
-
-        var line = Text(highlightedChannel ?? "").foregroundColor(.black)
-        for (index, part) in grayParts.enumerated() {
-            let prefix = (highlightedChannel != nil || index > 0) ? " * " : ""
-            line = line + Text(prefix + part).foregroundColor(.secondary)
-        }
-        return line
-    }
-
-    private func trimmedSubtitlePart(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private var methodTitle: String? {
-        let title = order.orderMethodName ?? orderMethods.first(where: { $0.id == order.orderMethodID })?.orderMethodName
-        guard let title, !title.isEmpty else { return nil }
-        guard let orderSubMethod = order.orderSubMethod, !orderSubMethod.isEmpty else {
-            return title
-        }
-        return "\(title) * \(orderSubMethod)"
+        CRMWordFind.subtitleText(order: order, methods: orderMethods, context: wordFind)
     }
 
     private var normalizedComment: String {
@@ -542,20 +541,17 @@ struct CRMOrderCardView: View {
     }
 
     private var orderTotalLine: String {
-        let totals = summarizedTotal(
-            entries: order.items.map { (price: $0.orderItemPrice, quantity: $0.orderItemQuantity, currency: currencyTitleProvider($0.orderItemCurrencyID)) }
-        )
-        return totals.isEmpty ? "Итого: \(order.items.count) поз." : "Итого: \(totals)"
+        CRMWordFind.totalLine(order: order, currency: currencyTitleProvider)
     }
 
     // В отгрузке отменённые позиции («Отменен»/«Не будет») не показываем и не учитываем
     // в готовности к завершению (в карточке заказа они остаются — не удаляются).
     private var visibleItems: [HomeOrderItem] {
-        isShipmentMode ? order.items.filter { !isCancelledItem($0) } : order.items
+        CRMWordFind.visibleItems(order: order, shipment: isShipmentMode, statuses: itemStatuses)
     }
 
     private func isCancelledItem(_ item: HomeOrderItem) -> Bool {
-        ["Отменен", "Не будет"].contains(itemStatusTitle(for: item))
+        CRMWordFind.isCancelled(item, statuses: itemStatuses)
     }
 
     /// В «Отгрузках» финал закрывает своя кнопка; уже выполненному заказу
@@ -572,10 +568,7 @@ struct CRMOrderCardView: View {
     }
 
     private func itemStatusTitle(for item: HomeOrderItem) -> String {
-        if let status = item.orderItemStatus, !status.isEmpty {
-            return status
-        }
-        return itemStatuses.first(where: { $0.id == item.orderItemStatusID })?.statusStatus ?? "Статус"
+        CRMWordFind.itemStatusTitle(item, statuses: itemStatuses)
     }
 
     private var bulkItemStatusOptions: [HomeStatus] {

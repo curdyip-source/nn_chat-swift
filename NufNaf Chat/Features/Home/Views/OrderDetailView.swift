@@ -262,7 +262,9 @@ struct OrderDetailView: View {
             )
         }
         .sheet(item: $localFilePreview) { preview in
-            LocalFileQuickLookPreview(fileURL: preview.url)
+            LocalFileQuickLookPreview(fileURL: preview.url) {
+                localFilePreview = nil
+            }
         }
         .sheet(item: $todoSheet) { target in
             switch target {
@@ -941,7 +943,8 @@ struct OrderDetailView: View {
             userCreatedAt: nil,
             userEstablishmentRoles: nil,
             userSections: nil,
-            userPushPreferences: nil
+            userPushPreferences: nil,
+            userScreenPreferences: nil
         )
     }
 

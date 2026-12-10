@@ -5,12 +5,15 @@
 //  Created by GitHub Copilot on 24.03.2026.
 //
 
+import Combine
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
 
 struct ProfileEditorView: View {
     @EnvironmentObject private var session: AppSession
+    @ObservedObject private var photoCache = ProfilePhotoCache.shared
     @FocusState private var isInputFocused: Bool
     @State private var firstName: String
     @State private var secondName: String
@@ -23,10 +26,12 @@ struct ProfileEditorView: View {
     @State private var errorMessage: String?
     @State private var settingsErrorMessage: String?
     @State private var preferences: [String: Bool]
+    @State private var screenPreferences: [String: Bool]
     @State private var selectedSection: ProfileSection = .profile
     @State private var activeSection: ProfileSection?
     @State private var pendingSection: ProfileSection?
     @State private var preferenceSaveID = 0
+    @State private var screenSaveID = 0
 
     let user: AuthUser
     let store: HomeStore
@@ -44,6 +49,7 @@ struct ProfileEditorView: View {
         _age = State(initialValue: String(user.userAge))
         _address = State(initialValue: user.userAddress)
         _preferences = State(initialValue: user.userPushPreferences ?? [:])
+        _screenPreferences = State(initialValue: user.userScreenPreferences ?? [:])
     }
 
     fileprivate enum ProfileSection: String, Hashable, CaseIterable, Identifiable {
@@ -57,7 +63,7 @@ struct ProfileEditorView: View {
             case .profile:
                 return "Редактирование фото и основных данных пользователя"
             case .settings:
-                return "Какие уведомления вам приходят"
+                return "Уведомления и экраны"
             }
         }
     }
@@ -149,6 +155,10 @@ struct ProfileEditorView: View {
                             if let selectedPhotoData,
                                let image = UIImage(data: selectedPhotoData) {
                                 Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else if let cached = photoCache.image(matching: profilePhoto) {
+                                Image(uiImage: cached)
                                     .resizable()
                                     .scaledToFill()
                             } else if let url = AppConfig.mediaURL(for: profilePhoto) {
@@ -284,6 +294,8 @@ struct ProfileEditorView: View {
                 .background(Color.white.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+                screenSettings
+
                 if let settingsErrorMessage {
                     Text(settingsErrorMessage)
                         .font(.system(size: 14, weight: .medium, design: .rounded))
@@ -371,6 +383,94 @@ struct ProfileEditorView: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private var screenSettings: some View {
+        let screens = session.configurableDisplayModes()
+        if !screens.isEmpty {
+            settingsToggleCard(title: "Экраны", count: screens.count) { index in
+                let mode = screens[index]
+                settingsToggle(
+                    title: mode.settingsTitle,
+                    isOn: screenBinding(mode),
+                    isLocked: session.isOnlyVisibleDisplayMode(mode, preferences: screenPreferences)
+                )
+            }
+        }
+
+        if session.hasSectionAccess("crm") {
+            let sections = session.permittedCRMSections()
+            if !sections.isEmpty {
+                settingsToggleCard(title: "Разделы СРМ", count: sections.count) { index in
+                    let section = sections[index]
+                    settingsToggle(
+                        title: section.rawValue,
+                        isOn: crmSectionBinding(section),
+                        isLocked: session.isOnlyVisibleCRMSection(section, preferences: screenPreferences)
+                    )
+                }
+            }
+        }
+    }
+
+    private func settingsToggleCard<Content: View>(
+        title: String,
+        count: Int,
+        @ViewBuilder row: @escaping (Int) -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.64))
+
+            VStack(spacing: 0) {
+                ForEach(0..<count, id: \.self) { index in
+                    row(index)
+                        .padding(.horizontal, 14)
+
+                    if index < count - 1 {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.08))
+                            .frame(height: 1)
+                            .padding(.leading, 14)
+                    }
+                }
+            }
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func settingsToggle(title: String, isOn: Binding<Bool>, isLocked: Bool) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.vertical, 10)
+        }
+        .tint(Color(red: 0.09, green: 0.64, blue: 0.35))
+        .disabled(isLocked && isOn.wrappedValue)
+    }
+
+    private func screenBinding(_ mode: HomeDisplayMode) -> Binding<Bool> {
+        Binding(
+            get: { session.isDisplayModeVisible(mode, preferences: screenPreferences) },
+            set: { enabled in
+                guard enabled || !session.isOnlyVisibleDisplayMode(mode, preferences: screenPreferences) else { return }
+                setScreenPreference(mode.rawValue, enabled: enabled)
+            }
+        )
+    }
+
+    private func crmSectionBinding(_ section: CRMSection) -> Binding<Bool> {
+        Binding(
+            get: { session.visibleCRMSections(preferences: screenPreferences).contains(section) },
+            set: { enabled in
+                guard enabled || !session.isOnlyVisibleCRMSection(section, preferences: screenPreferences) else { return }
+                setScreenPreference(section.sectionKey, enabled: enabled)
+            }
+        )
+    }
+
     private func preferenceBinding(_ key: String) -> Binding<Bool> {
         Binding(
             get: { preferences[key] ?? true },
@@ -404,6 +504,34 @@ struct ProfileEditorView: View {
                 guard saveID == preferenceSaveID else { return }
                 preferences = previous
                 settingsErrorMessage = "Не удалось сохранить уведомления"
+            }
+        }
+    }
+
+    private func setScreenPreference(_ key: String, enabled: Bool) {
+        let previous = screenPreferences
+        screenPreferences[key] = enabled
+        screenSaveID += 1
+        let saveID = screenSaveID
+        let snapshot = screenPreferences
+
+        Task {
+            var request = HomeProfileUpdateRequest()
+            request.userScreenPreferences = snapshot
+            do {
+                let updated = try await store.saveProfile(accessToken: session.currentAccessToken, request: request)
+                guard saveID == screenSaveID else { return }
+                screenPreferences = updated.userScreenPreferences ?? snapshot
+                settingsErrorMessage = nil
+                onUserUpdated(updated)
+            } catch let error as AuthServiceError {
+                guard saveID == screenSaveID else { return }
+                screenPreferences = previous
+                settingsErrorMessage = resolveActionError(error)
+            } catch {
+                guard saveID == screenSaveID else { return }
+                screenPreferences = previous
+                settingsErrorMessage = "Не удалось сохранить экраны"
             }
         }
     }
@@ -571,6 +699,65 @@ struct ProfileEditorView: View {
         }
 
         return renderedImage.jpegData(compressionQuality: 0.82)
+    }
+}
+
+/// Фото профиля качается при входе в приложение, а не в момент открытия экрана.
+@MainActor
+final class ProfilePhotoCache: ObservableObject {
+    static let shared = ProfilePhotoCache()
+
+    @Published private var image: UIImage?
+    private var loadedKey: String?
+    private var requestID = UUID()
+
+    func prefetch(_ photoKey: String?) {
+        let key = photoKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty, AppConfig.mediaURL(for: key) != nil else {
+            image = nil
+            loadedKey = nil
+            return
+        }
+        guard loadedKey != key || image == nil else { return }
+        guard let url = AppConfig.mediaURL(for: key) else { return }
+
+        let token = UUID()
+        requestID = token
+        Task.detached {
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    return
+                }
+                let thumbnail = ProfilePhotoCache.thumbnail(from: data, maxPixel: 320)
+                await MainActor.run {
+                    guard ProfilePhotoCache.shared.requestID == token else { return }
+                    ProfilePhotoCache.shared.image = thumbnail
+                    ProfilePhotoCache.shared.loadedKey = key
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    func image(matching photoKey: String) -> UIImage? {
+        let key = photoKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard loadedKey == key else { return nil }
+        return image
+    }
+
+    nonisolated private static func thumbnail(from data: Data, maxPixel: CGFloat) -> UIImage? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 }
 

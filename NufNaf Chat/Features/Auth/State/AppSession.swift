@@ -312,6 +312,78 @@ final class AppSession: ObservableObject {
         return sections.contains(key)
     }
 
+    /// Личное «показывать экран». Нет словаря или ключа = включено. false прячет пункт.
+    func wantsScreen(_ key: String, preferences: [String: Bool]? = nil) -> Bool {
+        let stored = preferences ?? currentUser?.userScreenPreferences
+        guard let stored, let value = stored[key] else { return true }
+        return value
+    }
+
+    /// Экраны, которые можно включить в настройках: только те, на которые есть право.
+    func configurableDisplayModes() -> [HomeDisplayMode] {
+        HomeDisplayMode.allCases.filter { mode in
+            hasSectionAccess(mode.rawValue)
+        }
+    }
+
+    /// Страницы, которые реально есть в ленте. Личные настройки поверх прав.
+    /// Если выключены все разрешённые, остаётся первая, чтобы приложение не опустело.
+    /// Чат без своих прав остаётся, только когда больше не выдан ни один экран.
+    func visibleDisplayModes(preferences: [String: Bool]? = nil) -> [HomeDisplayMode] {
+        let permitted = HomeDisplayMode.allCases.filter { mode in
+            if mode == .chat {
+                let hasAnother = hasSectionAccess("price") || hasSectionAccess("crm") || hasSectionAccess("todo")
+                return hasSectionAccess("chat") || !hasAnother
+            }
+            return hasSectionAccess(mode.rawValue)
+        }
+        let wanted = permitted.filter { wantsScreen($0.rawValue, preferences: preferences) }
+        if wanted.isEmpty, let first = permitted.first {
+            return [first]
+        }
+        return wanted
+    }
+
+    func isDisplayModeVisible(_ mode: HomeDisplayMode, preferences: [String: Bool]? = nil) -> Bool {
+        visibleDisplayModes(preferences: preferences).contains(mode)
+    }
+
+    func isOnlyVisibleDisplayMode(_ mode: HomeDisplayMode, preferences: [String: Bool]? = nil) -> Bool {
+        let configurable = Set(configurableDisplayModes())
+        let visible = visibleDisplayModes(preferences: preferences).filter { configurable.contains($0) }
+        return visible.count <= 1 && visible.contains(mode)
+    }
+
+    /// Вкладки СРМ по правам, до личных настроек.
+    func permittedCRMSections() -> [CRMSection] {
+        guard let user = currentUser else { return CRMSection.allCases }
+        if user.userAdmin { return CRMSection.allCases }
+        guard let sections = user.userSections else { return CRMSection.allCases }
+        let baseSections = CRMSection.allCases.filter { $0 != .finance }
+        let configured = baseSections.contains { sections.contains($0.sectionKey) }
+        var allowed = configured ? baseSections.filter { sections.contains($0.sectionKey) } : baseSections
+        if sections.contains(CRMSection.finance.sectionKey) {
+            allowed.append(.finance)
+        }
+        return CRMSection.allCases.filter { allowed.contains($0) }
+    }
+
+    /// Вкладки СРМ в меню. Пустой список не возвращаем, если право на раздел есть:
+    /// у списка пустой `allowedSections` значит «показать все».
+    func visibleCRMSections(preferences: [String: Bool]? = nil) -> [CRMSection] {
+        let permitted = permittedCRMSections()
+        let wanted = permitted.filter { wantsScreen($0.sectionKey, preferences: preferences) }
+        if wanted.isEmpty, let first = permitted.first {
+            return [first]
+        }
+        return wanted
+    }
+
+    func isOnlyVisibleCRMSection(_ section: CRMSection, preferences: [String: Bool]? = nil) -> Bool {
+        let visible = visibleCRMSections(preferences: preferences)
+        return visible.count <= 1 && visible.contains(section)
+    }
+
     /// Кнопка «+» в шапке СРМ: просим HomeView открыть форму создания заказа.
     func requestOrderComposer() {
         isProfileOpen = false
@@ -374,11 +446,13 @@ final class AppSession: ObservableObject {
         saveChatFilterStateIfPossible()
     }
 
-    func setHomeDisplayMode(_ mode: HomeDisplayMode) {
+    func setHomeDisplayMode(_ mode: HomeDisplayMode, dismissProfile: Bool = true) {
         guard chatFilterState.displayMode != mode else { return }
 
         activeDocument = nil
-        isProfileOpen = false
+        if dismissProfile {
+            isProfileOpen = false
+        }
         isChecklistOpen = false
         isChatFilterPresented = false
         updateChatFilterState(HomeChatFilterState(
@@ -537,7 +611,8 @@ final class AppSession: ObservableObject {
                 userCreatedAt: nil,
                 userEstablishmentRoles: nil,
                 userSections: nil,
-                userPushPreferences: nil
+                userPushPreferences: nil,
+                userScreenPreferences: nil
             )
             screenState = .awaitingApproval(inactiveUser)
         default:

@@ -484,6 +484,7 @@ struct HomeProfileUpdateRequest: Encodable {
     var userAge: Int?
     var userAddress: String?
     var userPushPreferences: [String: Bool]?
+    var userScreenPreferences: [String: Bool]?
 
     enum CodingKeys: String, CodingKey {
         case userFirstName = "user_first_name"
@@ -492,6 +493,7 @@ struct HomeProfileUpdateRequest: Encodable {
         case userAge = "user_age"
         case userAddress = "user_address"
         case userPushPreferences = "user_push_preferences"
+        case userScreenPreferences = "user_screen_preferences"
     }
 }
 
@@ -535,6 +537,20 @@ enum HomeDisplayMode: String, CaseIterable, Codable, Hashable, Identifiable {
             return "CRM"
         case .price:
             return "Прайс"
+        case .todo:
+            return "Задачи"
+        }
+    }
+
+    /// Подпись в настройках. Экран прайса для пользователя называется «Поиск».
+    var settingsTitle: String {
+        switch self {
+        case .price:
+            return "Поиск"
+        case .chat:
+            return "Чат"
+        case .crm:
+            return "СРМ"
         case .todo:
             return "Задачи"
         }
