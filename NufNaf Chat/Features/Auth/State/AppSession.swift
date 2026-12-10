@@ -301,6 +301,9 @@ final class AppSession: ObservableObject {
 
     func closeProfile() {
         isProfileOpen = false
+        let mode = chatFilterState.displayMode
+        guard !isDisplayModeVisible(mode) else { return }
+        setHomeDisplayMode(visibleDisplayModes().first ?? .chat, dismissProfile: false)
     }
 
     /// Есть ли доступ к разделу приложения по ключу `user_sections`. Правило общее:

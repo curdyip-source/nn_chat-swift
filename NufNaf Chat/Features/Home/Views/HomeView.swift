@@ -96,6 +96,7 @@ private struct DerivedMessagesTrigger: ViewModifier {
     let filter: HomeChatFilterState
     let search: String
     let screenAccess: String
+    let profileOpen: Bool
     let rebuild: () -> Void
     let gateScreens: () -> Void
 
@@ -109,6 +110,9 @@ private struct DerivedMessagesTrigger: ViewModifier {
             .onChange(of: filter) { _, _ in rebuild() }
             .onChange(of: search) { _, _ in rebuild() }
             .onChange(of: screenAccess) { _, _ in gateScreens() }
+            .onChange(of: profileOpen) { _, isOpen in
+                if !isOpen { gateScreens() }
+            }
     }
 }
 
@@ -243,6 +247,7 @@ struct HomeView: View {
                         filter: session.chatFilterState,
                         search: session.crmSearchQuery,
                         screenAccess: screenAccessSignature,
+                        profileOpen: session.isProfileOpen,
                         rebuild: rebuildDerivedMessages,
                         gateScreens: gateInaccessibleMode
                     ))
@@ -520,6 +525,8 @@ struct HomeView: View {
         HomePagingContainer(
             currentPage: currentDisplayMode,
             onSettledPage: { page in
+                // Пока открыты настройки, исчезновение страницы не должно перелистывать ленту.
+                guard !session.isProfileOpen else { return }
                 guard page != currentDisplayMode else { return }
                 session.setHomeDisplayMode(page)
             },
@@ -530,10 +537,10 @@ struct HomeView: View {
                 // свайпа, а не после оседания страницы.
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             },
-            showChat: session.isDisplayModeVisible(.chat),
-            showCrm: session.isDisplayModeVisible(.crm),
-            showPrice: session.isDisplayModeVisible(.price),
-            showTodo: session.isDisplayModeVisible(.todo),
+            showChat: showsPage(.chat),
+            showCrm: showsPage(.crm),
+            showPrice: showsPage(.price),
+            showTodo: showsPage(.todo),
             isPagingDisabled: isTodoSectionBarScrolling,
             chatPage: {
                 contentView(for: .chat)
@@ -587,9 +594,15 @@ struct HomeView: View {
     // Режим «Задачи» доступен по правам. Бейдж в СРМ от этого, а не от личного скрытия экрана.
     private var hasTodoAccess: Bool { session.hasSectionAccess("todo") }
 
-    /// Если текущий экран выключен правами или личной настройкой — перейти на первый видимый.
-    /// Профиль не закрываем: переключатель живёт внутри него.
+    /// Текущая страница остаётся в ленте, пока открыт профиль, даже если её только что выключили.
+    private func showsPage(_ mode: HomeDisplayMode) -> Bool {
+        if session.isDisplayModeVisible(mode) { return true }
+        return session.isProfileOpen && currentDisplayMode == mode
+    }
+
+    /// Если текущий экран выключен — перейти на первый видимый, но только когда настройки уже закрыты.
     private func gateInaccessibleMode() {
+        guard !session.isProfileOpen else { return }
         guard !session.isDisplayModeVisible(currentDisplayMode) else { return }
         session.setHomeDisplayMode(session.visibleDisplayModes().first ?? .chat, dismissProfile: false)
     }
